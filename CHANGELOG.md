@@ -2,6 +2,15 @@
 
 ## Next
 
+## 0.5 — Wi-Fi setup on the device
+
+- Network mode is now entirely on the touch screen: status screen, list of visible networks
+  (5 per page, hidden network via "Altra rete...") and an on-screen keyboard for the password.
+  The phone hotspot, the captive page and the manual `.bin` upload are gone.
+- On-screen keyboard and CST9217 touch reading ported from AmuletOS.
+- Touch checked in the boot checklist.
+- `ROADMAP.md`: plan towards the "pocket watch + black box" idea.
+
 ## 0.4 — network mode and OTA
 
 - Network mode (hold BOOT for 2 s): hotspot `ScatolaNera-XXXX` with a random password shown on the

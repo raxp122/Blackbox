@@ -1,5 +1,5 @@
 /*
-  Scatola Nera v0.4 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
+  Scatola Nera v0.5 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
   -------------------------------------------------------------------------
   - Microfono (ES7210) sempre attivo: livello in dB ogni ~32 ms, media al minuto
   - Scansione reti Wi-Fi una volta al minuto (solo conteggio, nessuna connessione)
@@ -9,13 +9,13 @@
   - Tasto PWR: pressione breve = schermo acceso/spento
                pressione lunga (2 s) = spegnimento del dispositivo
   - Tasto BOOT: pressione breve = schermo acceso/spento
-                tenuto 2 s = modalita' rete (hotspot + pagina per il Wi-Fi di casa e gli
-                aggiornamenti dalle release GitHub). In modalita' rete: BOOT breve = installa
-                l'aggiornamento trovato, PWR breve o BOOT tenuto = esci.
+                tenuto 2 s = modalita' rete: scelta del Wi-Fi di casa sullo schermo (lista +
+                tastiera touch) e aggiornamenti dalle release GitHub. In modalita' rete:
+                BOOT breve = indietro / installa, PWR breve o BOOT tenuto = esci.
   - Se c'è una microSD: log al minuto in /scatola_nera.csv per la curva di scarica
 
   Versione: FW_SERIES qui sotto + numero di build della CI (build_info.h, scritto dalla CI,
-  mai in git). Una build locale si chiama "0.4.0-dev".
+  mai in git). Una build locale si chiama "0.5.0-dev".
 
   Build: Arduino-ESP32 core 3.3.10, scheda "ESP32S3 Dev Module",
          Flash 16MB, Partition "16M Flash (3MB APP/9.9MB FATFS)", PSRAM "OPI PSRAM",
@@ -33,9 +33,12 @@
 #include "XPowersLib.h"
 #include "Arduino_GFX_Library.h"
 #include "net.h"
+#include "netui.h"
+#include "touch.h"
+#include "ui.h"
 
 // ---------------- Versione ----------------
-#define FW_SERIES        "0.4"
+#define FW_SERIES        "0.5"
 #if __has_include("build_info.h")
 #include "build_info.h"          // #define FW_BUILD "<numero build CI>"
 #endif
@@ -66,7 +69,8 @@ Arduino_CO5300 *panel = new Arduino_CO5300(bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEI
 Arduino_Canvas *canvas = new Arduino_Canvas(LCD_WIDTH, LCD_HEIGHT, panel);
 Arduino_GFX *gfx = canvas;          // se il framebuffer non si alloca, si disegna diretto sul pannello
 bool useCanvas = true;
-static void present() { if (useCanvas) canvas->flush(); }
+void present() { if (useCanvas) canvas->flush(); }
+const char *fwVersionStr() { return FW_VERSION; }
 XPowersPMU pmu;
 I2SClass i2s;
 
@@ -89,6 +93,8 @@ volatile uint32_t audioBlocks = 0;
 bool screenOn = true;
 bool sdOk = false;
 bool es7210Ok = false;
+bool touchOk = false;
+uint32_t lastTouchPoll = 0;
 int lastWifiCount = -1;
 bool wifiScanning = false;
 bool netThisMinute = false;      // la radio e' servita alla modalita' rete: niente conteggio reti
@@ -214,12 +220,26 @@ static uint16_t mix565(uint8_t r, uint8_t g, uint8_t b, float t) {
   return RGB565((uint8_t)(r * t), (uint8_t)(g * t), (uint8_t)(b * t));
 }
 
-static void centerText(const char *s, int y, uint8_t size, uint16_t color) {
+void centerText(const char *s, int y, uint8_t size, uint16_t color) {
   int w = strlen(s) * 6 * size;
   gfx->setTextSize(size);
   gfx->setTextColor(color);
   gfx->setCursor(233 - w / 2, y);
   gfx->print(s);
+}
+
+// testo centrato su un punto (il carattere 6x8 ha il disegno in 5x7)
+void textAt(int cx, int cy, const char *s, uint8_t size, uint16_t color) {
+  int w = strlen(s) * 6 * size - size;
+  gfx->setTextSize(size);
+  gfx->setTextColor(color);
+  gfx->setCursor(cx - w / 2, cy - 7 * size / 2);
+  gfx->print(s);
+}
+
+void button(int cx, int cy, int w, int h, const char *label, uint16_t bg, uint16_t fg) {
+  gfx->fillRoundRect(cx - w / 2, cy - h / 2, w, h, h / 3, bg);
+  textAt(cx, cy, label, 2, fg);
 }
 
 static void drawRing(int rOut, int rIn, int kind, uint32_t curMinute) {
@@ -245,58 +265,8 @@ static void drawRing(int rOut, int rIn, int kind, uint32_t curMinute) {
 
 static bool ringsDirty = true;     // gli anelli si ridisegnano solo quando cambia il minuto
 
-// Schermata della modalita' rete: come collegarsi e stato degli aggiornamenti
-static void drawNetScreen() {
-  const uint16_t white = RGB565(232, 230, 225), dim = RGB565(154, 151, 143);
-  const uint16_t violet = RGB565(157, 140, 255), amber = RGB565(255, 181, 71);
-  const uint16_t green = RGB565(93, 211, 158), red = RGB565(255, 107, 89);
-  gfx->fillScreen(RGB565_BLACK);
-  gfx->drawCircle(233, 233, 226, violet);
-  gfx->drawCircle(233, 233, 225, violet);
-
-  char line[48];
-  centerText("RETE E AGGIORNAMENTI", 64, 2, white);
-  centerText("collega il telefono a", 104, 2, dim);
-  centerText(netApSsid(), 130, 3, violet);
-  centerText("password", 170, 2, dim);
-  centerText(netApPass(), 194, 4, amber);
-  centerText("poi apri http://" NET_AP_IP, 240, 2, dim);
-
-  // rete di casa
-  char ssid[20];
-  strlcpy(ssid, netStaSsid(), sizeof(ssid));
-  switch (netSta()) {
-    case LINK_CONNECTED:  snprintf(line, sizeof(line), "casa: %s ok", ssid); break;
-    case LINK_CONNECTING: snprintf(line, sizeof(line), "mi collego a %s...", ssid); break;
-    case LINK_FAILED:     snprintf(line, sizeof(line), "%s: non riuscito", ssid); break;
-    default:              snprintf(line, sizeof(line), "nessuna rete di casa salvata"); break;
-  }
-  NetSta ns = netSta();
-  centerText(line, 276, 2, ns == LINK_CONNECTED ? green : ns == LINK_FAILED ? red : dim);
-
-  // aggiornamenti
-  uint16_t c = dim;
-  uint8_t sz = 2;
-  switch (otaState()) {
-    case OTA_CHECKING:    snprintf(line, sizeof(line), "controllo su GitHub..."); break;
-    case OTA_UP_TO_DATE:  snprintf(line, sizeof(line), "firmware aggiornato"); c = green; break;
-    case OTA_AVAILABLE:   snprintf(line, sizeof(line), "nuova versione %s", otaLatest()); c = amber; break;
-    case OTA_DOWNLOADING: snprintf(line, sizeof(line), "installo... %d%%", otaProgress()); c = amber; break;
-    case OTA_DONE:        snprintf(line, sizeof(line), "installato: riavvio"); c = green; break;
-    case OTA_ERROR:       snprintf(line, sizeof(line), "%s", otaError()); c = red; sz = 1; break;
-    default:              line[0] = 0; break;
-  }
-  if (line[0]) centerText(line, sz == 2 ? 306 : 312, sz, c);
-
-  if (otaState() == OTA_AVAILABLE) centerText("BOOT: installa", 340, 2, amber);
-  else if (otaState() != OTA_DOWNLOADING && otaState() != OTA_DONE) centerText("PWR: esci", 340, 2, dim);
-  snprintf(line, sizeof(line), "in uso v%s", FW_VERSION);
-  centerText(line, 374, 1, dim);
-  present();
-}
-
 static void drawScreen() {
-  if (netActive()) { drawNetScreen(); ringsDirty = true; return; }
+  if (netActive()) { netUiDraw(); ringsDirty = true; return; }
   uint32_t minute = millis() / 60000;
   if (ringsDirty || !useCanvas) {
     gfx->fillScreen(RGB565_BLACK);
@@ -369,6 +339,7 @@ static void enterNet() {
   if (wifiScanning) { WiFi.scanDelete(); wifiScanning = false; }
   setCpuFrequencyMhz(CPU_MHZ_NET);
   netStart();
+  netUiEnter();
   netThisMinute = true;
   logNote("modalita' rete");
   if (!screenOn) setScreen(true); else drawScreen();
@@ -471,6 +442,9 @@ void setup() {
   }
   bootStep("batteria AXP2101", pmuOk);
   pinMode(BTN_BOOT, INPUT_PULLUP);
+  // touch: per ora serve solo in modalita' rete (lista reti e tastiera)
+  touchOk = touchBegin();
+  bootStep("touch CST9217", touchOk);
   if (pmuOk) xTaskCreatePinnedToCore(buttonTask, "tasti", 3072, nullptr, 6, nullptr, 1);
 
   // 3. Microfoni: prima i clock I2S (MCLK), poi la configurazione dell'ES7210
@@ -519,15 +493,21 @@ void loop() {
   if (reqBoot) {
     reqBoot = false;
     if (!netActive()) setScreen(!screenOn);
-    else if (otaState() == OTA_AVAILABLE) otaInstall();
+    else if (!screenOn) setScreen(true);
+    else netUiBoot();
   }
   if (reqBootLong) { reqBootLong = false; if (netActive()) leaveNet(); else enterNet(); }
 
-  // Modalita' rete: pagina, collegamento, aggiornamenti; si spegne da sola se inattiva
+  // Modalita' rete: schermate touch, collegamento, aggiornamenti; si spegne da sola se inattiva
   if (netActive()) {
     netThisMinute = true;
-    netLoop();
+    if (screenOn && touchOk && millis() - lastTouchPoll >= 15) {
+      lastTouchPoll = millis();
+      netUiTouch(touchPoll());
+    }
+    if (netActive()) netLoop();
     if (!netActive()) afterNet();
+    else if (screenOn && netUiNeedsRedraw()) netUiDraw();
   }
 
   // Risultato della scansione Wi-Fi (solo fuori dalla modalita' rete)
@@ -562,8 +542,8 @@ void loop() {
     if (!wifiScanning && !netActive()) { WiFi.scanNetworks(true); wifiScanning = true; }
   }
 
-  // Ridisegno una volta al secondo, solo a schermo acceso
-  if (screenOn && millis() - lastDraw > 1000) {
+  // Ridisegno una volta al secondo, solo a schermo acceso (la modalita' rete si ridisegna da se')
+  if (screenOn && !netActive() && millis() - lastDraw > 1000) {
     lastDraw = millis();
     drawScreen();
   }
