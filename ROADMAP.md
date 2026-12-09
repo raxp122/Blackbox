@@ -84,9 +84,10 @@ In due rilasci, così il risparmio si misura da solo con una prova notturna.
 - [ ] Prova sulla scheda: il touch si risveglia ogni volta? Il file del giorno ha le righe giuste?
 
 **0.7b — Risparmio** (le voci di `CLAUDE.md`, poi prova notturna)
-- GPS LC76G tenuto in reset (TCA9554 P7, come `board_gps_enable(false)` in AmuletOS).
-- Canali inutili dell'ES7210 spenti (MIC3/MIC4).
-- Scansioni Wi-Fi ogni 10 minuti, allineate alle righe del file del giorno.
+- [x] GPS LC76G tenuto in reset (TCA9554 P7, come `board_gps_enable(false)` in AmuletOS).
+- [x] Canali inutili dell'ES7210 spenti (MIC3/MIC4), con controllo del livello all'avvio.
+- [x] Scansioni Wi-Fi ogni 10 minuti, allineate alle righe del file del giorno.
+- [ ] Prova notturna con lo schermo spento: confronto con la v0.3 (circa 10%/h).
 - 8 kHz: probabilmente no, il riconoscimento dei suoni (v0.9, YAMNet) vuole 16 kHz.
 - Light sleep tra i blocchi audio: rimandato (difficile con l'I2S sempre acceso).
 

@@ -2,6 +2,12 @@
 
 ## Next
 
+- Version 0.7 (second part, power saving; every gain still to be measured overnight):
+  - the LC76G GPS (-G board, unused) is held in reset through TCA9554 P7, as in AmuletOS;
+  - ES7210 channels 3-4 are powered down (only 2 microphones); at boot the level is compared
+    before and after, and if it collapses the channels are switched back on;
+  - Wi-Fi scan every 10 minutes (at the start of each daily-file row) instead of every minute;
+    the per-minute log repeats the last count.
 - Version 0.7 (first part, "days").
 - One file per day on the microSD: `/giorni/YYYY-MM-DD.csv`, one row every 10 minutes of real
   local time (`ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti`). The

@@ -92,7 +92,7 @@ Notes:
 
 ## Current firmware: v0.7 (`ScatolaNera/ScatolaNera.ino`)
 
-v0.4 = v0.3 + network mode, OTA from GitHub, web installer. v0.5 = network setup on the device (touch list + keyboard) instead of the phone hotspot. v0.6 = power states, new button scheme, menu, real time (RTC + NTP), auto power-off below 10%. v0.7a = daily file, automatic daily NTP, manual time from touch, touch sleep. The measuring part is unchanged from v0.3.
+v0.4 = v0.3 + network mode, OTA from GitHub, web installer. v0.5 = network setup on the device (touch list + keyboard) instead of the phone hotspot. v0.6 = power states, new button scheme, menu, real time (RTC + NTP), auto power-off below 10%. v0.7a = daily file, automatic daily NTP, manual time from touch, touch sleep. v0.7b = GPS in reset, ES7210 channels 3-4 off, Wi-Fi scan every 10 minutes. The measuring part is unchanged from v0.3.
 
 Structure:
 - `setup()`: turns the screen on first, then shows a checklist with OK/ERR for each step (screen+PSRAM, AXP2101, RTC, touch, ES7210, microSD, Wi-Fi). If the PSRAM framebuffer cannot be allocated, it falls back to drawing directly on the panel. At the end of boot it builds the ring table (`buildRingLut()`, at 240 MHz) and enters the clock state at 80 MHz.
@@ -104,12 +104,14 @@ Structure:
 - Time (`rtc.*`, ported from AmuletOS): the PCF85063 keeps UTC; `rtcToSystem()` at boot, TZ `CET-1CEST,M3.5.0,M10.5.0/3`; in network mode `configTzTime()` + SNTP callback, then `loop()` writes the RTC (`rtcFromSystem()`). SNTP is stopped when leaving network mode. Automatic NTP (`netSyncStart/netSyncLoop` in `net.cpp`): once a day (NVS `ntp_last`, UTC seconds) or right away if the time is invalid, short STA connection to the saved network, SNTP started once connected, at most 40 s, then disconnect; retried after 3 h on failure, never below 20% without USB. While it runs, no Wi-Fi scan (minute logged with `reti_wifi = -1`).
 - Touch: the CST9217 sleeps (`touchSleep()`, sequence from SensorLib `TouchDrvCST92xx::sleep()`) outside `ST_UNLOCKED` and network mode; `touchBegin()` (reset pulse) wakes it. Handled by `touchFor()` in `setState()` / `afterNet()`.
 - Auto power-off: below 10% without USB/charging for two minute readings in a row.
-- `loop()`: handles the button flags and the result of the async Wi-Fi scan. Every minute it closes the segment, reads the battery, writes a CSV row and starts a new scan. It redraws only when needed: clock once per minute, details every second, menu on input, nothing with the screen off; rings only when the minute changes (`ringsDirty`).
+- `loop()`: handles the button flags and the result of the async Wi-Fi scan. Every minute it closes the segment, reads the battery and writes a CSV row; every 10 minutes it starts a new scan. It redraws only when needed: clock once per minute, details every second, menu on input, nothing with the screen off; rings only when the minute changes (`ringsDirty`).
 - Rings: never draw them with `fillArc` per segment (each call scans a quadrant with floats: seconds at 80 MHz, loop blocked). `buildRingLut()` stores for every ring pixel its ring/segment (`RingPx` in PSRAM); `drawRingsAll()` writes the colours straight into the canvas framebuffer. The `fillArc` path is only the fallback without PSRAM.
 - CPU: 240 MHz while unlocked or in network mode (`setState()`), 80 MHz in the clock and screen-off states.
 - Screen: three rings of 120 segments (1 segment = 1 minute, last 2 hours, radar-style). Outer = dB, middle = number of Wi-Fi networks, inner = battery % (blue charging, green gradient 100-40, yellow 40-20, red <20). Clock centre: time, date, battery. Details centre: %, voltage, live dB, networks, time, runtime estimate. (The 24 h dial with 144 segments is ROADMAP v0.8.)
 - Runtime estimate: resets when USB is unplugged, appears after ≥10 min and ≥2% drop.
-- ES7210: initialised by hand over Wire, with the sequence taken from the esp-bsp `es7210` driver. Standard I2S (not TDM), 16-bit, MCLK = 256×Fs = 4.096 MHz, 30 dB gain, 2.87 V bias, **all 4 channels powered** (wasteful: there are only 2 physical mics).
+- ES7210: initialised by hand over Wire, with the sequence taken from the esp-bsp `es7210` driver. Standard I2S (not TDM), 16-bit, MCLK = 256×Fs = 4.096 MHz, 30 dB gain, 2.87 V bias, channels 3-4 powered down at boot (`es7210Mic34(false)`: 0x49/0x4A = 0xFF, 0x4C = 0xFF); if `dbLive` drops by more than 20 dB they are switched back on (boot step "ES7210: 4 canali").
+- GPS LC76G held in reset at boot (`gpsHoldReset()`: TCA9554 0x20, P7 output low, as AmuletOS `board_gps_enable(false)`).
+- Wi-Fi scan every `WIFI_SCAN_MIN` (10) minutes, at the start of each 10-minute block of real time (`scanPending` if the radio is busy); the per-minute `reti_wifi` repeats the last count.
 - Daily file: `/giorni/YYYY-MM-DD.csv`, one row every 10 minutes of real local time (`ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti`: Leq of the 10 minutes, peak, max networks, battery at the end, charging in the slot, minutes with screen on, minutes collected). Built from the closed minutes (`dayAdd()`), written when the slot changes and before power-off / OTA restart (`dayWrite()`); nothing without a valid time.
 - microSD log: `/scatola_nera.csv` with columns `minuto,batt_pct,batt_mv,in_carica,usb,db_medio,db_picco,reti_wifi,schermo` (minute, battery %, battery mV, charging, USB, mean dB, peak dB, Wi-Fi networks, screen: 0 off, 1 clock, 2 unlocked/network). A `# avvio v<version>` row is written at every boot, `# SPEGNIMENTO` on power-off via the button, `# BATTERIA SCARICA` on the automatic power-off, `# ora sincronizzata (NTP -> RTC)`, `# NTP automatico non riuscito`, `# ora impostata a mano`, `# modalita' rete` when entering network mode and `# riavvio per aggiornamento` before an OTA restart.
 
@@ -120,10 +122,10 @@ Structure:
 ## Power saving (see ROADMAP.md)
 
 In order of expected gain (to be measured, not guaranteed):
-1. Power down the unused ES7210 channels (MIC3/MIC4, registers 0x49/0x4A and 0x4C).
-2. Hold the LC76G GPS in reset via TCA9554 P7 and check whether its power can be cut.
-3. Wi-Fi scan every 5 minutes instead of every minute.
-4. 8 kHz sampling.
+1. Power down the unused ES7210 channels (MIC3/MIC4, registers 0x49/0x4A and 0x4C). Done in v0.7b, to be measured.
+2. Hold the LC76G GPS in reset via TCA9554 P7 and check whether its power can be cut. Reset done in v0.7b, to be measured.
+3. Wi-Fi scan every 10 minutes instead of every minute. Done in v0.7b, to be measured.
+4. 8 kHz sampling: probably not, sound classification (YAMNet) needs 16 kHz.
 5. Light sleep / power management between audio blocks (tricky with I2S always running).
 6. Optional: read the PWR button from TCA9554 P4 for an even faster response.
 
