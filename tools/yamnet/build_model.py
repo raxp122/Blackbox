@@ -2,7 +2,9 @@
 """Costruisce il modello dei suoni per la scheda (lo esegue la CI).
 
 YAMNet (Apache 2.0, tensorflow/models) senza il front-end audio: ingresso 96x64 log-mel,
-uscita gli embedding (1024), quantizzato int8 per TFLite Micro. L'ultimo strato (1024 -> 521)
+uscita gli embedding (1024), quantizzato int8 per TFLite Micro. Prima della quantizzazione i
+canali di ogni attivazione vengono equalizzati (cle.py): senza, gli ultimi strati in int8
+perdono quasi tutto (su ESC-50 il gruppo coincideva con l'originale solo nel 15% dei casi). L'ultimo strato (1024 -> 521)
 lo calcola la scheda in C con pesi int8 per classe: le probabilita' restano precise (in int8
 uscivano a gradini). La quantizzazione e' tarata su ESC-50 (suoni ambientali veri); un pezzo
 di ESC-50 non usato per la taratura serve a confrontare il modello int8 con l'originale.
@@ -18,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 from groups import class_groups
+from cle import equalize
 
 YAMNET_SRC = "https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/"
 WEIGHTS = "https://storage.googleapis.com/audioset/yamnet.h5"
@@ -109,6 +112,17 @@ def main():
     reps = np.concatenate(reps)
     print("patch di taratura", reps.shape)
 
+    # equalizzazione dei canali (esatta in float: si controlla), poi la quantizzazione
+    chk = reps[rng.permutation(len(reps))[:32]]
+    before = full.predict(chk, verbose=0)
+    W, spread = equalize(full, lambda ns: tf_keras.Model(full.input, [full.get_layer(n).output for n in ns]),
+                         reps[rng.permutation(len(reps))[:600]], W, alpha=0.5, smax=8.0)
+    dense.set_weights([W, B])
+    diff = float(np.abs(full.predict(chk, verbose=0) - before).max())
+    print("equalizzazione: escursione max/mediana per strato prima %s; differenza float %.2e" % (
+        " ".join("%.0f" % x for _, x in spread), diff))
+    assert diff < 1e-3, "l'equalizzazione ha cambiato il modello float"
+
     conv = tf.lite.TFLiteConverter.from_keras_model(core)
     conv.optimizations = [tf.lite.Optimize.DEFAULT]
     def rep():
@@ -136,7 +150,7 @@ def main():
         q = np.clip(np.round(x / in_s + in_z), -128, 127).astype(np.int8)
         it.set_tensor(ii["index"], q[None]); it.invoke()
         e = (it.get_tensor(oo["index"])[0].astype(np.float32) - em_z) * em_s
-        return 1 / (1 + np.exp(-((Wq.astype(np.float32) @ e) * Ws + B)))
+        return 1 / (1 + np.exp(-np.clip((Wq.astype(np.float32) @ e) * Ws + B, -50, 50)))
 
     def top_group(pr):
         pr = pr.copy(); pr[np.array(groups) == 0] = 0

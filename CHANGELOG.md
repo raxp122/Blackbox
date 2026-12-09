@@ -8,6 +8,11 @@
     per-class int8 weights. Built by the CI (`tools/yamnet/build_model.py`, int8 calibration on
     ESC-50, agreement report in the build log and in `model.json`) and published with every
     release as `blackbox-model.bin` + `model.json`.
+  - Channel equalisation before quantisation (`tools/yamnet/cle.py`, exact in float): in the
+    last layers a few channels reach 20-40 while the median stays below 0.5, so plain int8 lost
+    almost everything (same group as the float model on ESC-50 in 15% of the windows; 87% with
+    the equalisation). Int16 activations (16x8) would reach ~97% but without ESP-NN: kept as an
+    option once the inference time on the board is known.
   - The model lives in the `ffat` partition (0x610000, unused until now; the partition scheme is
     unchanged), with a 4096-byte header (`BBSM`, version, offsets, quantisation, MD5). Read in
     place with `esp_partition_mmap`, checked by MD5 at boot ("suoni: ..." boot step); the
