@@ -121,7 +121,7 @@ jobs:
           body: |
             Scatola Nera ${{ steps.ver.outputs.v }} — see CHANGELOG.md.
 
-            - **On the board (OTA):** hold BOOT for 2 s, connect the phone to the hotspot shown on the screen, then press BOOT (or "Installa" on the page).
+            - **On the board (OTA):** hold BOOT for 2 s, pick the home Wi-Fi on the screen, then tap "Installa".
             - **USB, first install:** the web installer (GitHub Pages of this repository), or `blackbox.bin` at `0x0` with esptool (this one also clears the saved Wi-Fi).
             - **USB, app only:** `blackbox-app.bin` at `0x10000`.
           files: |

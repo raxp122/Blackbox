@@ -1,20 +1,17 @@
 // net.cpp - vedi net.h
-// Ogni push su main pubblica una release (.github/workflows/build.yml) con:
+// La rete di casa si sceglie sullo schermo (lista + tastiera, netui.cpp). Ogni push su main pubblica una release (.github/workflows/build.yml) con:
 //   version.json        {"version":"0.4.N","size":...,"md5":"..."}
 //   blackbox-app.bin    l'applicazione, scritta nello slot OTA libero
 // Il download e' verificato con l'MD5 di version.json; la rete salvata (NVS) e il log
 // sulla microSD non vengono toccati.
 #include "net.h"
 #include <WiFi.h>
-#include <WebServer.h>
-#include <DNSServer.h>
 #include <Preferences.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <Update.h>
 #include <time.h>
 #include "ca_roots.h"
-#include "web_page.h"
 
 #define URL_VERSION "https://github.com/" OTA_REPO "/releases/latest/download/version.json"
 #define URL_APP     "https://github.com/" OTA_REPO "/releases/latest/download/blackbox-app.bin"
@@ -23,14 +20,11 @@
 static const char *fwVer = "";
 static void (*onRestart)() = nullptr;
 
-static bool active = false, routesSet = false;
-static WebServer server(80);
-static DNSServer dns;
+static bool active = false;
 static Preferences prefs;
 static String savedSsid, savedPass;
-static char apSsid[24], apPass[12];
 static volatile NetSta sta = LINK_NONE;
-static uint32_t staStart = 0, lastActivity = 0, restartAt = 0;
+static uint32_t staStart = 0, lastActivity = 0;
 static bool checkedThisLink = false;
 
 static volatile OtaState ota = OTA_IDLE;
@@ -38,7 +32,7 @@ static volatile int otaPct = 0;
 static volatile bool busy = false;
 static char latest[24], errMsg[64], latestMd5[33];
 static int latestSize = 0;
-static bool uploadOk = false;
+static bool scanning = false;
 
 // ---------------- utilita' ----------------
 int versionCompare(const char *a, const char *b) {
@@ -52,18 +46,6 @@ int versionCompare(const char *a, const char *b) {
     if (*b == '.') b++; else b = "";
   }
   return 0;
-}
-
-static String jsonEsc(const String &s) {
-  String o;
-  o.reserve(s.length() + 8);
-  for (size_t i = 0; i < s.length(); i++) {
-    char c = s[i];
-    if (c == '"' || c == '\\') { o += '\\'; o += c; }
-    else if ((uint8_t)c < 0x20) { char t[8]; snprintf(t, sizeof(t), "\\u%04x", c); o += t; }
-    else o += c;
-  }
-  return o;
 }
 
 // legge "chiave":"valore" o "chiave":numero da un JSON piccolo e fidato
@@ -88,12 +70,9 @@ static void fail(const char *msg) {
   Serial.printf("[ota] %s\n", msg);
 }
 
-const char *netApSsid() { return apSsid; }
-const char *netApPass() { return apPass; }
 NetSta netSta() { return sta; }
 const char *netStaSsid() { return savedSsid.c_str(); }
 String netStaIp() { return WiFi.localIP().toString(); }
-int netClients() { return active ? WiFi.softAPgetStationNum() : 0; }
 bool netActive() { return active; }
 bool netHasSaved() { return savedSsid.length() > 0; }
 OtaState otaState() { return ota; }
@@ -218,144 +197,55 @@ static void connectSta() {
   checkedThisLink = false;
 }
 
-// ---------------- Pagina web ----------------
-// risponde solo a chi e' collegato all'hotspot (protetto dalla password mostrata a schermo),
-// non a chi sta sulla rete di casa
-static bool fromAp() {
-  if (server.client().localIP() == WiFi.softAPIP()) return true;
-  server.send(403, "text/plain", "solo dall'hotspot della Scatola Nera");
-  return false;
-}
-
-static const char *staName(NetSta s) {
-  switch (s) {
-    case LINK_CONNECTING: return "connecting";
-    case LINK_CONNECTED: return "connected";
-    case LINK_FAILED: return "failed";
-    default: return "none";
-  }
-}
-
-static const char *otaName(OtaState s) {
-  static const char *n[] = {"idle", "checking", "up_to_date", "available", "downloading", "done", "error"};
-  return n[s];
-}
-
-static void handleStatus() {
-  if (!fromAp()) return;
-  String j = "{\"version\":\"" + String(fwVer) + "\",\"ap\":\"" + jsonEsc(apSsid) +
-             "\",\"ssid\":\"" + jsonEsc(savedSsid) + "\",\"sta\":\"" + staName(sta) +
-             "\",\"ip\":\"" + (sta == LINK_CONNECTED ? netStaIp() : String("")) +
-             "\",\"rssi\":" + String(sta == LINK_CONNECTED ? WiFi.RSSI() : 0) +
-             ",\"ota\":\"" + otaName(ota) + "\",\"latest\":\"" + jsonEsc(latest) +
-             "\",\"progress\":" + String(otaPct) + ",\"error\":\"" + jsonEsc(errMsg) + "\"}";
-  server.send(200, "application/json", j);
-}
-
-static void handleScan() {
-  if (!fromAp()) return;
-  int n = WiFi.scanComplete();
-  if (n == WIFI_SCAN_RUNNING) { server.send(200, "application/json", "{\"busy\":true}"); return; }
-  if (n < 0) {                    // nessuna scansione pronta: la avvia
-    WiFi.scanNetworks(true);
-    server.send(200, "application/json", "{\"busy\":true}");
-    return;
-  }
-  String j = "{\"busy\":false,\"nets\":[";
-  for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i).length() == 0) continue;
-    if (j[j.length() - 1] == '}') j += ',';
-    j += "{\"ssid\":\"" + jsonEsc(WiFi.SSID(i)) + "\",\"rssi\":" + String(WiFi.RSSI(i)) +
-         ",\"open\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "true" : "false") + "}";
-  }
-  j += "]}";
+// ---------------- Reti visibili (per la lista sullo schermo) ----------------
+void netScanStart() {
+  if (scanning) return;
   WiFi.scanDelete();
-  server.send(200, "application/json", j);
+  scanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
 }
 
-static void handleWifi() {
-  if (!fromAp()) return;
-  savedSsid = server.arg("ssid");
-  savedPass = server.arg("pass");
-  savedSsid.trim();
-  if (savedSsid.length() > 32 || savedPass.length() > 63) { server.send(400, "text/plain", "nome o password troppo lunghi"); return; }
+bool netScanBusy() { return scanning; }
+
+int netScanResults(NetAp *out, int max) {
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) return -1;
+  scanning = false;
+  if (n < 0) return 0;
+  int k = 0;
+  for (int i = 0; i < n; i++) {
+    String s = WiFi.SSID(i);
+    if (!s.length() || s.length() > 32) continue;
+    bool dup = false;
+    for (int j = 0; j < k && !dup; j++) dup = s == out[j].ssid;
+    if (dup) continue;               // stessa rete su piu' access point: la prima e' la piu' forte
+    if (k >= max) break;
+    strlcpy(out[k].ssid, s.c_str(), sizeof(out[k].ssid));
+    out[k].rssi = WiFi.RSSI(i);
+    out[k].open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    k++;
+  }
+  WiFi.scanDelete();
+  // ordinate per segnale
+  for (int i = 1; i < k; i++)
+    for (int j = i; j > 0 && out[j].rssi > out[j - 1].rssi; j--) { NetAp t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+  return k;
+}
+
+const char *netSavedPass(const char *ssid) { return savedSsid == ssid ? savedPass.c_str() : ""; }
+
+void netSetWifi(const char *ssid, const char *pass) {
+  savedSsid = ssid;
+  savedPass = pass;
   prefs.putString("ssid", savedSsid);
   prefs.putString("pass", savedPass);
   WiFi.disconnect(false);
-  sta = LINK_NONE;
-  ota = OTA_IDLE;
+  if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
+  errMsg[0] = 0;
   connectSta();
-  server.send(200, "application/json", "{\"ok\":true}");
+  lastActivity = millis();
 }
 
-static void handleCheck() {
-  if (!fromAp()) return;
-  otaCheck();
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-static void handleInstall() {
-  if (!fromAp()) return;
-  otaInstall();
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-// caricamento manuale di un .bin (senza internet): stessa scrittura nello slot OTA libero
-static void handleUploadData() {
-  HTTPUpload &up = server.upload();
-  if (server.client().localIP() != WiFi.softAPIP()) return;
-  if (up.status == UPLOAD_FILE_START) {
-    uploadOk = false;
-    busy = true;
-    ota = OTA_DOWNLOADING;
-    otaPct = 0;
-    Update.onProgress(nullptr);
-    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) fail(Update.errorString());
-  } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (Update.isRunning() && Update.write(up.buf, up.currentSize) != up.currentSize) { Update.abort(); fail(Update.errorString()); }
-  } else if (up.status == UPLOAD_FILE_END) {
-    if (Update.isRunning() && Update.end(true)) { uploadOk = true; ota = OTA_DONE; otaPct = 100; }
-    else if (ota != OTA_ERROR) fail(Update.errorString());
-    busy = false;
-  } else if (up.status == UPLOAD_FILE_ABORTED) {
-    Update.abort();
-    fail("caricamento interrotto");
-    busy = false;
-  }
-}
-
-static void handleUploadDone() {
-  if (!fromAp()) return;
-  if (uploadOk) {
-    server.send(200, "application/json", "{\"ok\":true}");
-    restartAt = millis() + 1500;
-  } else {
-    server.send(500, "application/json", "{\"ok\":false,\"error\":\"" + jsonEsc(errMsg) + "\"}");
-  }
-}
-
-static void handleRoot() {
-  if (!fromAp()) return;
-  server.send(200, "text/html; charset=utf-8", WEB_PAGE);
-}
-
-// pagina "captive": qualunque indirizzo porta alla pagina (telefoni e PC la aprono da soli)
-static void handleNotFound() {
-  server.sendHeader("Location", "http://" NET_AP_IP "/", true);
-  server.send(302, "text/plain", "");
-}
-
-static void setRoutes() {
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/status", HTTP_GET, handleStatus);
-  server.on("/api/scan", HTTP_GET, handleScan);
-  server.on("/api/wifi", HTTP_POST, handleWifi);
-  server.on("/api/check", HTTP_POST, handleCheck);
-  server.on("/api/install", HTTP_POST, handleInstall);
-  server.on("/update", HTTP_POST, handleUploadDone, handleUploadData);
-  server.onNotFound(handleNotFound);
-  routesSet = true;
-}
+void netActivity() { lastActivity = millis(); }
 
 // ---------------- Ciclo di vita ----------------
 void netBegin(const char *fwVersion, void (*beforeRestart)()) {
@@ -364,38 +254,27 @@ void netBegin(const char *fwVersion, void (*beforeRestart)()) {
   prefs.begin("scatola", false);
   savedSsid = prefs.getString("ssid", "");
   savedPass = prefs.getString("pass", "");
-  uint64_t mac = ESP.getEfuseMac();
-  snprintf(apSsid, sizeof(apSsid), "ScatolaNera-%02X%02X", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
 }
 
 void netStart() {
   if (active) return;
-  // password nuova a ogni accensione dell'hotspot, mostrata solo sullo schermo
-  snprintf(apPass, sizeof(apPass), "%08lu", (unsigned long)(esp_random() % 100000000UL));
   WiFi.scanDelete();
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
-  WiFi.softAP(apSsid, apPass);
-  dns.setErrorReplyCode(DNSReplyCode::NoError);
-  dns.start(53, "*", WiFi.softAPIP());
-  if (!routesSet) setRoutes();
-  server.begin();
+  scanning = false;
+  WiFi.mode(WIFI_STA);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   active = true;
   lastActivity = millis();
   if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
   errMsg[0] = 0;
   connectSta();
-  Serial.printf("[rete] hotspot %s attivo\n", apSsid);
+  Serial.println("[rete] modalita' rete attiva");
 }
 
 void netStop() {
   if (!active || busy) return;
-  server.stop();
-  dns.stop();
-  WiFi.softAPdisconnect(true);
+  WiFi.scanDelete();
+  scanning = false;
   WiFi.disconnect(false);
-  WiFi.mode(WIFI_STA);
   sta = LINK_NONE;
   active = false;
   Serial.println("[rete] spenta");
@@ -403,11 +282,6 @@ void netStop() {
 
 void netLoop() {
   if (!active) return;
-  dns.processNextRequest();
-  server.handleClient();
-
-  if (restartAt && (int32_t)(millis() - restartAt) >= 0) restartSoon();
-
   wl_status_t st = WiFi.status();
   if (sta == LINK_CONNECTING) {
     if (st == WL_CONNECTED) {
@@ -415,10 +289,10 @@ void netLoop() {
       Serial.printf("[rete] collegata a %s, IP %s\n", savedSsid.c_str(), netStaIp().c_str());
     } else if (millis() - staStart > STA_TIMEOUT_MS) {
       sta = LINK_FAILED;
-      WiFi.disconnect(false);    // smette di riprovare: l'hotspot resta acceso
+      WiFi.disconnect(false);    // smette di riprovare
     }
   } else if (sta == LINK_CONNECTED && st != WL_CONNECTED) {
-    sta = LINK_CONNECTING;        // il driver riprova da solo
+    sta = LINK_CONNECTING;       // il driver riprova da solo
     staStart = millis();
   }
   // appena collegata, una verifica automatica degli aggiornamenti
@@ -427,6 +301,6 @@ void netLoop() {
     if (ota == OTA_IDLE || ota == OTA_ERROR) otaCheck();
   }
 
-  if (WiFi.softAPgetStationNum() > 0 || busy) lastActivity = millis();
+  if (busy) lastActivity = millis();
   if (millis() - lastActivity > NET_IDLE_MS) netStop();
 }

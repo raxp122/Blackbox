@@ -21,10 +21,10 @@ is never stored, only levels and labels.
 | PWR | screen on/off | power off |
 | BOOT | screen on/off | network mode (Wi-Fi + updates) |
 
-**Network mode:** the screen shows a hotspot name and password. Connect the phone, the page opens
-by itself (or http://192.168.4.1): choose the home Wi-Fi, and the board checks GitHub for a new
-version. Press BOOT (or "Installa") to update. PWR exits; after 10 minutes with nobody connected it
-exits by itself. Outside this mode the board never connects to any network.
+**Network mode:** everything on the touch screen. Pick the home Wi-Fi from the list and type the
+password on the on-screen keyboard; once connected the board checks GitHub for a new version, and
+"Installa" (or BOOT) updates it. PWR or "Esci" exits; after 10 minutes without touches it exits by
+itself. Outside this mode the board never connects to any network.
 
 Screen: three rings of 120 one-minute segments (last 2 hours): outer = sound level (dB, not
 calibrated), middle = Wi-Fi networks around, inner = battery. With a microSD the board logs one row
