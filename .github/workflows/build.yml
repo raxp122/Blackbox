@@ -7,7 +7,9 @@ name: Build
 on:
   push:
     branches: ["**"]
+    paths-ignore: ["**.md"]     # docs only: no build, no release with the same firmware
   pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
 permissions:
