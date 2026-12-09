@@ -21,6 +21,7 @@ bool netHasSaved();            // c'e' una rete di casa salvata
 NetSta netSta();
 const char *netStaSsid();
 String netStaIp();
+bool netTakeNtpSync();         // true una volta dopo ogni sincronizzazione NTP
 void netActivity();            // un tocco o un tasto: rimanda lo spegnimento automatico
 
 struct NetAp { char ssid[33]; int8_t rssi; bool open; };

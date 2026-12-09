@@ -53,31 +53,31 @@ niente, e il menu si ricicla quasi tutto da AmuletOS (`menu.c`).
 Ogni versione: una release su `main` (OTA), poi una notte di prova con il CSV a confronto.
 I guadagni di batteria vanno **misurati**: le stime qui sono solo ordini di grandezza.
 
-### v0.5 — Wi-Fi sul dispositivo ✅ (in corso)
+### v0.5 — Wi-Fi sul dispositivo ✅
 - [x] Touch CST9217 e tastiera presi da AmuletOS; lista delle reti sullo schermo.
 - [x] Via l'hotspot e la pagina sul telefono.
-- [ ] Prova sulla scheda: orientamento del touch, tasti della tastiera, collegamento, OTA da
-  una release alla successiva.
+- [x] OTA da una release alla successiva (0.4.7 -> 0.5.11).
+- [ ] Prova sulla scheda: orientamento del touch, tasti della tastiera, collegamento.
 
-### v0.6 — Ora vera e giornate
-- RTC PCF85063: lettura all'avvio, ora locale (fuso Europe/Rome con ora legale).
-- NTP: in modalità rete, più un tentativo automatico **una volta al giorno** sulla rete salvata
-  (pochi secondi di radio, da misurare); l'NTP scrive l'RTC.
-- Impostazione a mano di ora e data dal touch (Impostazioni).
+### v0.6 — Stati, tasti e ora vera ✅ (anticipata)
+- [x] I quattro stati della tabella sopra, blocco automatico (30 s, nel menu), spegnimento sotto il 10%.
+- [x] Menu da sbloccato (prima versione con pulsanti, poi il menu tondo): rete e aggiornamenti,
+  blocco automatico, luminosità dell'orologio; impostazioni nell'NVS.
+- [x] RTC PCF85063 letto all'avvio, ora italiana con l'ora legale; NTP in modalità rete che
+  scrive l'RTC.
+- [x] Colori della batteria (blu in carica, verde sfumato, giallo, rosso).
+- [ ] Prova: l'RTC resta alimentato quando l'AXP2101 spegne tutto? (spegni, aspetta, riaccendi
+  senza Wi-Fi: l'ora deve essere giusta).
+
+### v0.7 — Giornate e risparmio energetico (obiettivo 16 h)
+- NTP automatico una volta al giorno sulla rete salvata (pochi secondi di radio, da misurare);
+  impostazione a mano di ora e data dal touch.
 - Un file al giorno: `/giorni/AAAA-MM-GG.csv` (una riga ogni 10 minuti, con data e ora vere) e il
   log tecnico per la curva di scarica.
-- Da verificare: l'RTC resta alimentato quando l'AXP2101 spegne tutto? (lo dice la prova: spegni,
-  aspetta, riaccendi senza Wi-Fi).
-
-### v0.7 — Stati, tasti e risparmio energetico (obiettivo 16 h)
-- I quattro stati della tabella sopra, il blocco automatico a 30 s, lo spegnimento sotto il 10%.
-- Impostazioni nell'NVS: blocco automatico, luminosità di orologio e sbloccato (schermata
-  *Impostazioni* con il menu tondo).
-- Touch spento (sleep del CST9217) fuori da "sbloccato".
+- Touch in sleep (CST9217) fuori da "sbloccato"; orologio bloccato con la CPU il più possibile ferma.
 - Le voci di risparmio di `CLAUDE.md`, una alla volta con prova notturna: canali inutili
   dell'ES7210, GPS LC76G in reset (TCA9554 P7), scansioni Wi-Fi ogni 10 minuti (allineate ai
   segmenti), 8 kHz, light sleep tra i blocchi audio.
-- Orologio bloccato: ridisegno una volta al minuto a luminosità bassa, CPU il più possibile ferma.
 
 ### v0.8 — Nuovo quadrante e Bluetooth
 - Quadrante a 144 segmenti, quattro anelli sottili, colori della batteria, pixel shift.

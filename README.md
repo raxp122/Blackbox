@@ -18,8 +18,12 @@ is never stored, only levels and labels.
 
 | Button | Short press | Long press (2 s) |
 |---|---|---|
-| PWR | screen on/off | power off |
-| BOOT | screen on/off | network mode (Wi-Fi + updates) |
+| PWR | screen off ↔ clock | power off |
+| BOOT | unlock / lock (back in menus) | network mode (Wi-Fi, time, updates) |
+
+States: **clock** (locked, low brightness, updated once a minute), **unlocked** (details, tap for
+the menu; locks again after 30 s), **screen off** (still recording), **off** (only the RTC runs;
+also automatic below 10% battery).
 
 **Network mode:** everything on the touch screen. Pick the home Wi-Fi from the list and type the
 password on the on-screen keyboard; once connected the board checks GitHub for a new version, and
