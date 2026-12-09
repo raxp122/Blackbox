@@ -12,6 +12,7 @@
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
 #include "sound_tables.h"
+#include "diag.h"
 
 static_assert(SOUND_GROUPS <= SOUND_MAX_GROUPS, "troppi gruppi");
 
@@ -384,7 +385,7 @@ static ModelState loadModel() {
   stdout = oldOut;
   esp_log_set_vprintf(oldLog);
   if (st != kTfLiteOk) {
-    Serial.printf("[suoni] TFLite Micro: %s\n", tflmMsg);
+    dlog("[suoni] TFLite Micro: %s\n", tflmMsg);
     unmap();
     return MODEL_TFLM_ERROR;
   }
@@ -392,7 +393,7 @@ static ModelState loadModel() {
   TfLiteTensor *out = interp->output(0);
   bool inOk = in->type == kTfLiteInt8 && in->bytes == FRAMES * MEL_BANDS;
   bool outOk = out->type == kTfLiteInt8 && out->bytes == 1024;
-  Serial.printf("[suoni] ingresso tipo %d %u byte, uscita tipo %d %u byte, arena usata %u byte\n", (int)in->type,
+  dlog("[suoni] ingresso tipo %d %u byte, uscita tipo %d %u byte, arena usata %u byte\n", (int)in->type,
                 (unsigned)in->bytes, (int)out->type, (unsigned)out->bytes, (unsigned)interp->arena_used_bytes());
   if (!inOk || !outOk) {
     char t[80];
@@ -403,7 +404,7 @@ static ModelState loadModel() {
   }
   tflmLen = 0;
   tflmMsg[0] = 0;
-  Serial.printf("[suoni] modello v%lu: %lu byte, arena usata %u byte\n", (unsigned long)hdr.version,
+  dlog("[suoni] modello v%lu: %lu byte, arena usata %u byte\n", (unsigned long)hdr.version,
                 (unsigned long)total, (unsigned)interp->arena_used_bytes());
   return MODEL_OK;
 }

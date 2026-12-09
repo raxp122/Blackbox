@@ -152,6 +152,8 @@ jobs:
           cp blackbox.bin version.json site/
           cp model/blackbox-model.bin model/model.json .
           cp blackbox-model.bin site/
+          cp web/diag.html site/            # apre i QR della diagnostica (Impostazioni > Diagnostica)
+          cp build/ScatolaNera.ino.elf blackbox.elf   # per decodificare gli indirizzi del core dump
 
       - uses: actions/upload-artifact@v4
         with:
@@ -163,7 +165,7 @@ jobs:
             version.json
             blackbox-model.bin
             model.json
-            build/ScatolaNera.ino.elf
+            blackbox.elf
 
       - name: Publish the release (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -186,6 +188,7 @@ jobs:
             version.json
             blackbox-model.bin
             model.json
+            blackbox.elf
 
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

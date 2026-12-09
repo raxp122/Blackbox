@@ -16,6 +16,8 @@
 #include "ca_roots.h"
 #include "sound.h"
 #include <MD5Builder.h>
+#include "diag.h"
+#include "web.h"
 
 #define URL_VERSION "https://github.com/" OTA_REPO "/releases/latest/download/version.json"
 #define URL_APP     "https://github.com/" OTA_REPO "/releases/latest/download/blackbox-app.bin"
@@ -88,7 +90,7 @@ static bool jsonField(const String &body, const char *key, char *out, size_t out
 static void fail(const char *msg) {
   strlcpy(errMsg, msg, sizeof(errMsg));
   ota = OTA_ERROR;
-  Serial.printf("[ota] %s\n", msg);
+  dlog("[ota] %s\n", msg);
 }
 
 NetSta netSta() { return sta; }
@@ -150,7 +152,7 @@ static void doCheck() {
     if (!fetchLatest()) return;
   }
   ota = versionCompare(latest, fwVer) > 0 ? OTA_AVAILABLE : OTA_UP_TO_DATE;
-  Serial.printf("[ota] in uso %s, ultima %s\n", fwVer, latest);
+  dlog("[ota] in uso %s, ultima %s\n", fwVer, latest);
 }
 
 static void restartSoon() {
@@ -185,7 +187,7 @@ static void doInstall() {
   if (!Update.end()) { fail(Update.errorString()); return; }   // controlla anche l'MD5
   otaPct = 100;
   ota = OTA_DONE;
-  Serial.printf("[ota] installata %s: riavvio\n", latest);
+  dlog("[ota] installata %s: riavvio\n", latest);
   delay(1000);
   restartSoon();
 }
@@ -197,7 +199,7 @@ static void doInstall() {
 static void mfail(const char *msg) {
   strlcpy(mdlErr, msg, sizeof(mdlErr));
   mdl = MDL_ERROR;
-  Serial.printf("[modello] %s\n", msg);
+  dlog("[modello] %s\n", msg);
 }
 
 static void doModel() {
@@ -272,7 +274,7 @@ static void doModel() {
   esp_partition_write(p, 0, head, sizeof(head));
   if (!soundResume()) { mfail(soundModelText()); return; }
   mdl = MDL_DONE;
-  Serial.println("[modello] installato");
+  dlog("[modello] installato\n");
 }
 
 enum Job { JOB_CHECK, JOB_INSTALL, JOB_MODEL };
@@ -314,7 +316,7 @@ static void tryCandidate() {
   WiFi.disconnect(false);
   WiFi.begin(sSsid[curIdx].c_str(), sPass[curIdx].c_str());
   staStart = millis();
-  Serial.printf("[rete] provo %s\n", sSsid[curIdx].c_str());
+  dlog("[rete] provo %s\n", sSsid[curIdx].c_str());
 }
 
 static void linkStart(int only) {          // only >= 0: solo quella rete, subito
@@ -373,7 +375,7 @@ static void linkLoop() {
     sta = LINK_CONNECTED;
     // la rete che funziona diventa la prima dell'elenco
     if (curIdx > 0) { String a = sSsid[curIdx], b = sPass[curIdx]; curIdx = savedPut(a.c_str(), b.c_str()); }
-    Serial.printf("[rete] collegata a %s, IP %s\n", sSsid[curIdx].c_str(), netStaIp().c_str());
+    dlog("[rete] collegata a %s, IP %s\n", sSsid[curIdx].c_str(), netStaIp().c_str());
     return;
   }
   if (millis() - staStart > STA_TRY_MS) {
@@ -508,6 +510,7 @@ static void onNtp(struct timeval *) { ntpSynced = true; syncGot = true; }
 
 // radio spenta del tutto: fuori dalle impostazioni il Wi-Fi non serve
 static void radioOff() {
+  webStop();
   WiFi.scanDelete();
   scanning = linkScan = scanWanted = false;
   WiFi.disconnect(true);
@@ -528,7 +531,7 @@ bool netSyncStart() {
   syncLinked = 0;
   syncStart = millis();
   linkStart(-1);
-  Serial.println("[ntp] sincronizzazione automatica");
+  dlog("[ntp] sincronizzazione automatica\n");
   return true;
 }
 
@@ -551,7 +554,7 @@ int netSyncLoop() {
   if (syncSntp) esp_sntp_stop();
   radioOff();
   syncing = false;
-  Serial.printf("[ntp] %s\n", got ? "ok" : "non riuscita");
+  dlog("[ntp] %s\n", got ? "ok" : "non riuscita");
   return got ? 1 : -1;
 }
 
@@ -576,7 +579,7 @@ void netStart() {
   if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
   errMsg[0] = 0;
   linkStart(-1);
-  Serial.println("[rete] modalita' rete attiva");
+  dlog("[rete] modalita' rete attiva\n");
 }
 
 void netStop() {
@@ -584,12 +587,16 @@ void netStop() {
   esp_sntp_stop();               // niente richieste NTP fuori dalla modalita' rete
   radioOff();
   active = false;
-  Serial.println("[rete] spenta");
+  dlog("[rete] spenta\n");
 }
 
 void netLoop() {
   if (!active) return;
   linkLoop();
+  // pagina della scheda (diagnostica, log, CSV) finche' e' collegata
+  if (sta == LINK_CONNECTED && !webRunning()) webStart();
+  else if (sta != LINK_CONNECTED && webRunning()) webStop();
+  webLoop();
   // appena collegata, una verifica automatica degli aggiornamenti
   if (sta == LINK_CONNECTED && !checkedThisLink && !busy) {
     checkedThisLink = true;
