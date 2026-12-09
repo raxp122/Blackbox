@@ -4,6 +4,8 @@
 #include "net.h"
 #include "ui.h"
 #include "sound.h"
+#include "qr.h"
+#include "web.h"
 
 #define MAX_AP 24
 #define ROWS 5                       // reti per pagina
@@ -13,7 +15,7 @@
 #define ROW_W 340
 #define BTN_Y 378                    // centro della fila di pulsanti in basso nella lista
 
-enum Screen { S_HOME, S_LIST, S_SAVED, S_KB_PASS, S_KB_SSID };
+enum Screen { S_HOME, S_LIST, S_SAVED, S_KB_PASS, S_KB_SSID, S_QR };
 static Screen scr = S_HOME;
 static bool dirty = true;
 static uint32_t lastDraw;
@@ -70,6 +72,7 @@ bool netUiNeedsRedraw() {
     int n = netScanResults(aps, MAX_AP);
     if (n >= 0) { nAps = n; dirty = true; }
   }
+  if (scr == S_QR) return dirty;     // il QR non cambia: niente ridisegni
   return dirty || millis() - lastDraw > 1000;
 }
 
@@ -93,7 +96,11 @@ static void drawHome() {
       case LINK_FAILED:     snprintf(line, sizeof(line), "collegamento non riuscito"); break;
       default:              line[0] = 0; break;
     }
-    centerText(line, 140, 2, ns == LINK_CONNECTED ? C_GREEN : ns == LINK_FAILED ? C_RED : C_DIM);
+    centerText(line, 136, 2, ns == LINK_CONNECTED ? C_GREEN : ns == LINK_FAILED ? C_RED : C_DIM);
+    if (ns == LINK_CONNECTED && webRunning()) {
+      snprintf(line, sizeof(line), "log: http://%s  (tocca: QR)", netStaIp().c_str());
+      centerText(line, 158, 1, C_VIOLET);
+    }
   }
 
   OtaState os = otaState();
@@ -140,6 +147,16 @@ static void drawHome() {
   }
   snprintf(line, sizeof(line), "in uso v%s", fwVersionStr());
   centerText(line, 420, 1, C_FAINT);
+}
+
+// indirizzo della pagina della scheda come QR (stessa rete Wi-Fi del telefono)
+static void drawQr() {
+  char url[40];
+  snprintf(url, sizeof(url), "http://%s/", netStaIp().c_str());
+  centerText("PAGINA DELLA SCHEDA", 44, 2, C_TEXT);
+  qrDraw(url, SCR_C, SCR_C, 250);
+  centerText(url, 384, 2, C_VIOLET);
+  centerText("telefono sulla stessa rete - tocca: indietro", 412, 1, C_DIM);
 }
 
 static void drawList() {
@@ -208,7 +225,7 @@ void netUiDraw() {
   lastDraw = millis();
   if (scr == S_KB_PASS || scr == S_KB_SSID) { kbDraw(); present(); return; }
   gfx->fillScreen(RGB565_BLACK);
-  if (scr == S_HOME) drawHome(); else if (scr == S_SAVED) drawSaved(); else drawList();
+  if (scr == S_HOME) drawHome(); else if (scr == S_SAVED) drawSaved(); else if (scr == S_QR) drawQr(); else drawList();
   present();
 }
 
@@ -230,10 +247,12 @@ void netUiTouch(const TouchEvent &e) {
     }
     return;
   }
+  if (scr == S_QR) { if (e.type == TE_TAP || e.type == TE_SWIPE_RIGHT) scr = S_HOME; return; }
   if (scr == S_HOME) {
     OtaState os = otaState();
     if (e.type != TE_TAP || os == OTA_DOWNLOADING || os == OTA_DONE || modelDlState() == MDL_DOWNLOADING) return;
-    if (hit(B_CHOOSE, e)) openList();
+    if (netSta() == LINK_CONNECTED && webRunning() && e.y >= 122 && e.y <= 172) scr = S_QR;
+    else if (hit(B_CHOOSE, e)) openList();
     else if (hit(B_SAVEDB, e)) { if (netSavedCount()) scr = S_SAVED; }
     else if (hit(B_OTA, e)) {
       if (os == OTA_AVAILABLE) otaInstall();
@@ -290,7 +309,8 @@ void netUiBoot() {
   switch (scr) {
     case S_HOME: if (otaState() == OTA_AVAILABLE) otaInstall(); break;
     case S_LIST:
-    case S_SAVED: scr = S_HOME; break;
+    case S_SAVED:
+    case S_QR:    scr = S_HOME; break;
     default:     scr = nAps >= 0 ? S_LIST : S_HOME; break;   // annulla la tastiera
   }
 }

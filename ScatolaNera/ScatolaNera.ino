@@ -52,6 +52,8 @@
 #include "rtc.h"
 #include "settime.h"
 #include "sound.h"
+#include "diag.h"
+#include "qr.h"
 
 // ---------------- Versione ----------------
 #define FW_SERIES        "0.9"
@@ -256,6 +258,7 @@ static void logMinute(uint32_t minute, float leq, float peak, int wifi, int scr)
 }
 
 static void logNote(const char *note) {
+  dlog("# %s\n", note);
   if (!sdOk) return;
   File f = SD_MMC.open(LOG_PATH, FILE_APPEND);
   if (f) { f.printf("# %s\n", note); f.close(); }
@@ -365,12 +368,18 @@ static void soundCheckDay() {
   f.close();
 }
 
+static int soundTotalToday() {
+  int t = 0;
+  for (int g = 1; g < SOUND_MAX_GROUPS; g++) t += soundCount[g];
+  return t;
+}
+
 static void soundLog(const SoundEvent &e) {
   soundCheckDay();
   if (e.group < SOUND_MAX_GROUPS && (e.start == 0 || dayKeyOf(e.start, nullptr) == soundDayKey)) soundCount[e.group]++;
   lastSound = e;
   haveLastSound = true;
-  Serial.printf("[suoni] %s (%s) %.2f, %u s, %.0f dB\n", soundGroupName(e.group), soundClassName(e.cls), e.score, e.durS, e.peakDb);
+  dlog("[suoni] %s (%s) %.2f, %u s, %.0f dB\n", soundGroupName(e.group), soundClassName(e.cls), e.score, e.durS, e.peakDb);
   if (!sdOk) return;
   char path[40], ora[12] = "--";
   soundPath(path, sizeof(path), e.start);
@@ -492,7 +501,7 @@ static void buildRingLut() {
   for (int y = 0; y < LCD_HEIGHT; y++)
     for (int x = 0; x < LCD_WIDTH; x++)
       if (ringPixel(x, y, &k, &sg)) ringPx[ringPxN++] = {(uint32_t)(y * LCD_WIDTH + x), k, sg};
-  Serial.printf("[anelli] %lu pixel precalcolati\n", (unsigned long)ringPxN);
+  dlog("[anelli] %lu pixel precalcolati\n", (unsigned long)ringPxN);
 }
 
 static void drawRingsAll(uint32_t curMinute) {
@@ -694,16 +703,18 @@ static Preferences cfg;
 static int lockSec = 30, clockBriIdx = 0;
 static uint32_t nextNtpTry = 60000;                       // millis(): primo tentativo dopo 1 minuto
 
-static const MenuBtn M_NET = {128, 320}, M_TIME = {186, 330}, M_LOCK = {244, 330}, M_BRI = {302, 320}, M_BACK = {370, 180};
-#define MENU_BTN_H 50
+static const MenuBtn M_NET = {112, 320}, M_TIME = {166, 340}, M_DIAG = {220, 350}, M_LOCK = {274, 340}, M_BRI = {328, 320},
+                     M_BACK = {384, 180};
+#define MENU_BTN_H 46
 static bool menuHit(const MenuBtn &b, int x, int y) { return abs(x - 233) <= b.w / 2 && abs(y - b.cy) <= MENU_BTN_H / 2 + 3; }
 
 static void drawMenu() {
   gfx->fillScreen(RGB565_BLACK);
-  centerText("IMPOSTAZIONI", 62, 3, C_TEXT);
+  centerText("IMPOSTAZIONI", 56, 3, C_TEXT);
   char t[40];
   button(233, M_NET.cy, M_NET.w, MENU_BTN_H, "Rete e aggiornamenti", C_CARD, C_TEXT);
   button(233, M_TIME.cy, M_TIME.w, MENU_BTN_H, "Ora e data", C_CARD, C_TEXT);
+  button(233, M_DIAG.cy, M_DIAG.w, MENU_BTN_H, "Diagnostica (QR)", C_CARD, soundModelState() == MODEL_OK ? C_TEXT : C_AMBER);
   if (lockSec) snprintf(t, sizeof(t), "Blocco auto: %d s", lockSec); else snprintf(t, sizeof(t), "Blocco auto: mai");
   button(233, M_LOCK.cy, M_LOCK.w, MENU_BTN_H, t, C_CARD, C_TEXT);
   snprintf(t, sizeof(t), "Orologio: %s", CLOCK_BRI_NAMES[clockBriIdx]);
@@ -720,6 +731,7 @@ static void drawMenu() {
 static UiState uiState = ST_CLOCK;
 static bool menuOpen = false;
 static bool timeOpen = false;      // schermata "Ora e data" (dentro il menu)
+static bool diagOpen = false;      // diagnostica in QR (dentro il menu)
 static uint32_t lastInput = 0, lastClockKey = 0;
 
 // Il touch serve solo da sbloccato e in modalita' rete: altrimenti il controller dorme
@@ -745,6 +757,7 @@ static void setState(UiState st) {
   soundsView = true;
   menuOpen = false;
   timeOpen = false;
+  diagOpen = false;
   ringsDirty = true;
   uiDirty = true;
   lastInput = millis();
@@ -763,7 +776,7 @@ static void drawScreen() {
   uiDirty = false;
   if (netActive()) { netUiDraw(); ringsDirty = true; return; }
   if (uiState == ST_CLOCK) drawClock();
-  else if (uiState == ST_UNLOCKED) { if (timeOpen) stDraw(); else if (menuOpen) drawMenu(); else if (soundsView) drawSounds(); else drawDetails(); }
+  else if (uiState == ST_UNLOCKED) { if (diagOpen) qrPagesDraw(); else if (timeOpen) stDraw(); else if (menuOpen) drawMenu(); else if (soundsView) drawSounds(); else drawDetails(); }
 }
 
 static void powerOff(const char *why) {
@@ -831,7 +844,7 @@ static void buttonTask(void *) {
 // ---------------- Avvio con checklist a schermo ----------------
 static int bootLine = 0;
 static void bootStep(const char *name, bool ok) {
-  Serial.printf("[avvio] %s: %s\n", name, ok ? "ok" : "ERRORE");
+  dlog("[avvio] %s: %s\n", name, ok ? "ok" : "ERRORE");
   char t[48];
   snprintf(t, sizeof(t), "%s %s", ok ? "OK " : "ERR", name);
   gfx->setTextSize(2);
@@ -849,20 +862,35 @@ static void markFirmwareValid() {
   esp_ota_img_states_t st;
   if (esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
     esp_ota_mark_app_valid_cancel_rollback();
-    Serial.println("[ota] nuovo firmware confermato");
+    dlog("[ota] nuovo firmware confermato\n");
   }
+}
+
+// righe di stato per il record della diagnostica (QR e pagina della scheda)
+static void diagStatus(String &r) {
+  char t[200];
+  snprintf(t, sizeof(t), "batt %d%% %d mV%s%s, SD %s, ES7210 %s, reti salvate %d, ora %s\n", battPct, battMv,
+           charging ? " in carica" : "", vbus ? " USB" : "", sdOk ? "ok" : "assente", es7210Ok ? "ok" : "ERR",
+           netSavedCount(), clockValid() ? "valida" : "da impostare");
+  r += t;
+  snprintf(t, sizeof(t), "suoni: %s, calcolo %lu ms, finestre %lu, errori %lu, oggi %d\n", soundModelText(),
+           (unsigned long)soundLastMs(), (unsigned long)soundWindows(), (unsigned long)soundErrors(), soundTotalToday());
+  r += t;
+  if (soundModelDetail()[0]) { r += "TFLM: "; r += soundModelDetail(); r += "\n"; }
 }
 
 // ---------------- Setup / loop ----------------
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.println("Scatola Nera v" FW_VERSION " - avvio");
+  diagBegin();
+  diagSetStatus(diagStatus);
+  dlog("Scatola Nera v" FW_VERSION " - avvio: %s\n", diagResetText());
   for (int i = 0; i < SEGMENTS; i++) { ringDb[i] = -200; ringBatt[i] = -1; }
 
   // 1. Schermo per primo, cosi' si vede dove si ferma l'avvio
   if (!canvas->begin()) {
-    Serial.println("Framebuffer non allocato: disegno diretto sul pannello");
+    dlog("Framebuffer non allocato: disegno diretto sul pannello\n");
     useCanvas = false;
     gfx = panel;
     panel->begin();
@@ -912,7 +940,7 @@ void setup() {
     snprintf(t, sizeof(t), "suoni: %s", soundModelText());
     bootStep(t, ok);
     if (!ok && soundModelDetail()[0]) {        // il motivo, da fotografare: resta qualche secondo
-      Serial.printf("[suoni] %s\n", soundModelDetail());
+      dlog("[suoni] %s\n", soundModelDetail());
       bootLine += (wrapText(soundModelDetail(), 130 + bootLine * 26, 46, 4, RGB565(255, 107, 89)) * 14 + 25) / 26;
       present();
       delay(6000);
@@ -928,7 +956,7 @@ void setup() {
     float after = dbLive;
     bool ok = after > before - 20.0f;
     if (!ok) es7210Mic34(true);
-    Serial.printf("[audio] canali 3-4 spenti: %.1f -> %.1f dB\n", before, after);
+    dlog("[audio] canali 3-4 spenti: %.1f -> %.1f dB\n", before, after);
     bootStep(ok ? "ES7210: 2 canali" : "ES7210: 4 canali", ok);
   }
 
@@ -971,6 +999,11 @@ void setup() {
 static void handleTouch(const TouchEvent &e) {
   if (e.type == TE_NONE) return;
   lastInput = millis();
+  if (diagOpen) {                    // un tocco: il prossimo codice, dopo l'ultimo si chiude
+    if (e.type == TE_TAP && !qrPagesTap()) diagOpen = false;
+    if (e.type == TE_TAP) uiDirty = true;
+    return;
+  }
   if (timeOpen) {
     SetTimeResult r = stTouch(e);
     if (r == TS_SAVED) {
@@ -987,6 +1020,12 @@ static void handleTouch(const TouchEvent &e) {
   if (!menuOpen) { soundsView = !soundsView; uiDirty = true; return; }   // suoni <-> dettagli
   if (menuHit(M_NET, e.x, e.y)) { enterNet(); return; }
   if (menuHit(M_TIME, e.x, e.y)) { stOpen(); timeOpen = true; uiDirty = true; return; }
+  if (menuHit(M_DIAG, e.x, e.y)) {
+    qrPagesOpen("DIAGNOSTICA", diagRecord(700), DIAG_PAGE_URL);
+    diagOpen = true;
+    uiDirty = true;
+    return;
+  }
   if (menuHit(M_LOCK, e.x, e.y)) {
     int n = sizeof(LOCK_CHOICES) / sizeof(LOCK_CHOICES[0]), i = 0;
     while (i < n && LOCK_CHOICES[i] != lockSec) i++;
@@ -1016,6 +1055,7 @@ void loop() {
   if (reqBoot) {                     // BOOT breve: sblocca / blocca (nel menu e in rete: indietro)
     reqBoot = false;
     if (netActive()) netUiBoot();
+    else if (uiState == ST_UNLOCKED && diagOpen) { diagOpen = false; uiDirty = true; lastInput = millis(); }
     else if (uiState == ST_UNLOCKED && timeOpen) { timeOpen = false; uiDirty = true; lastInput = millis(); }
     else if (uiState == ST_UNLOCKED && menuOpen) { menuOpen = false; ringsDirty = true; uiDirty = true; lastInput = millis(); }
     else setState(uiState == ST_UNLOCKED ? ST_CLOCK : ST_UNLOCKED);
@@ -1023,7 +1063,7 @@ void loop() {
   if (reqBootLong) {                 // BOOT tenuto 2 s: impostazioni (di nuovo: si esce)
     reqBootLong = false;
     if (netActive()) leaveNet();
-    else if (uiState == ST_UNLOCKED && menuOpen) { menuOpen = false; timeOpen = false; ringsDirty = true; uiDirty = true; lastInput = millis(); }
+    else if (uiState == ST_UNLOCKED && menuOpen) { menuOpen = false; timeOpen = false; diagOpen = false; ringsDirty = true; uiDirty = true; lastInput = millis(); }
     else { setState(ST_UNLOCKED); menuOpen = true; }
   }
 
@@ -1093,7 +1133,7 @@ void loop() {
     ringBatt[slot] = battPct >= 0 ? (battPct | (charging ? RING_CHARGING : 0)) : -1;
     logMinute(lastMinute, leq, peak, wifi, screenCode());
     dayAdd(leq, peak, netThisMinute, screenCode() != 0);
-    Serial.printf("min %lu batt %d%% %dmV dB %.1f picco %.1f radio %d\n", (unsigned long)lastMinute, battPct, battMv, leq, peak, netThisMinute ? 1 : 0);
+    dlog("min %lu batt %d%% %dmV dB %.1f picco %.1f radio %d\n", (unsigned long)lastMinute, battPct, battMv, leq, peak, netThisMinute ? 1 : 0);
 
     lastMinute = minute;
     ringsDirty = true;

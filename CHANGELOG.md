@@ -2,6 +2,17 @@
 
 ## Next
 
+- Diagnostics to share, as in AmuletOS:
+  - settings > "Diagnostica (QR)": a short record (version, reset reason, battery, SD, sound
+    model state and TFLite Micro message, inference time, errors, heap/PSRAM, core dump summary
+    if any, the tail of the log) as up to 6 QR codes, tap for the next one. They open
+    `diag.html` on GitHub Pages, which joins the parts and shows the text to copy (the text
+    stays in the link fragment, never sent to a server).
+  - in network mode, once connected, the board serves a read-only page at `http://<ip>/`:
+    record, recent log, and the CSV files of the microSD (`/`, `/suoni`, `/giorni`). The status
+    screen shows the address; a tap on it shows it as a QR.
+  - every firmware message (`dlog()`) also goes to an 8 KB log in PSRAM, with the time.
+  - the release also carries `blackbox.elf`, to decode the core dump addresses.
 - Sound model: "errore TFLite Micro" now says why. TFLite Micro messages (normally on the IDF
   console, invisible over the USB CDC) are captured while the interpreter is prepared and while
   it runs, and shown on the boot checklist (for 6 s), on the "Suoni di oggi" screen and on the

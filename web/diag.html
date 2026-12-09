@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scatola Nera - diagnostica</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f6f4; --fg: #1d1d1b; --card: #fff; --line: #ddd; --acc: #2f6fd6; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #121212; --fg: #eee; --card: #1e1e1e; --line: #333; --acc: #6aa0ff; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 system-ui, -apple-system, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  p { margin: 0 0 16px; opacity: .8; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px;
+        white-space: pre-wrap; word-break: break-all; font: 14px/1.4 ui-monospace, Menlo, monospace;
+        -webkit-user-select: all; user-select: all; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { flex: 1 1 140px; padding: 14px; border: 0; border-radius: 12px; background: var(--acc); color: #fff;
+           font: inherit; font-weight: 600; }
+  button.alt { background: var(--card); color: var(--fg); border: 1px solid var(--line); }
+  #msg { min-height: 1.4em; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Scatola Nera - diagnostica</h1>
+  <p>Copia questo testo e mandalo a chi ti aiuta. Non e' passato da nessun server: sta solo nel link (dopo il #).</p>
+  <p id="parts" hidden></p>
+  <pre id="rec">-</pre>
+  <div class="row">
+    <button id="copy">Copia</button>
+    <button id="share" class="alt" hidden>Condividi</button>
+  </div>
+  <div id="msg"></div>
+</main>
+<script>
+  // la scheda mette il testo nel frammento: '+' = spazio, '!' = a capo, il resto %XX. Un testo
+  // lungo arriva in piu' codici: "k~N~id~dati"; le parti restano in questo browser finche'
+  // non sono state lette tutte.
+  var raw = location.hash.slice(1), text = '', partsMsg = '';
+  function dec(r) {
+    var x = r.replace(/\+/g, ' ').replace(/!/g, '\n');
+    try { return decodeURIComponent(x); } catch (e) { return x; }
+  }
+  var m = /^(\d+)~(\d+)~([0-9a-f]{4})~/.exec(raw);
+  if (m) {
+    var k = +m[1], n = +m[2], key = 'blackbox-diag-' + m[3], got = {};
+    try { got = JSON.parse(localStorage.getItem(key) || '{}'); } catch (e) {}
+    got[k] = raw.slice(m[0].length);
+    try { localStorage.setItem(key, JSON.stringify(got)); } catch (e) {}
+    var missing = [], all = '';
+    for (var i = 1; i <= n; i++) { if (got[i] === undefined) missing.push(i); else all += got[i]; }
+    if (missing.length) {
+      text = dec(got[k]);
+      partsMsg = 'Codice ' + k + ' di ' + n + '. Tocca il QR sulla scheda per il prossimo e inquadra anche quello ' +
+                 '(mancano: ' + missing.join(', ') + '). Qui c\'e\' solo questa parte.';
+    } else {
+      text = dec(all);
+      partsMsg = 'Letti tutti i ' + n + ' codici: questo e\' il testo completo.';
+    }
+  } else text = dec(raw);
+  var rec = document.getElementById('rec'), msg = document.getElementById('msg'), pm = document.getElementById('parts');
+  rec.textContent = text || 'Nessun testo in questo link.';
+  if (partsMsg) { pm.textContent = partsMsg; pm.hidden = false; }
+  function done(t) { msg.textContent = t; }
+  document.getElementById('copy').onclick = function () {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done('Copiato.'); }, fallback);
+    } else fallback();
+  };
+  function fallback() {
+    var r = document.createRange(); r.selectNodeContents(rec);
+    var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+    try { document.execCommand('copy'); done('Copiato.'); } catch (e) { done('Testo selezionato: copialo dal menu.'); }
+  }
+  if (navigator.share) {
+    var b = document.getElementById('share');
+    b.hidden = false;
+    b.onclick = function () { navigator.share({ title: 'Scatola Nera - diagnostica', text: text }).catch(function () {}); };
+  }
+</script>
+</body>
+</html>
