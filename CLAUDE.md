@@ -1,6 +1,6 @@
 # Blackbox
 
-A pocket/desk device built on the **Waveshare ESP32-S3-Touch-AMOLED-1.75** (466×466 round AMOLED) that passively collects data about its surroundings and shows it only when the screen is turned on. The idea is a "black box of the day": record **what happens, not what is said**. Raw audio is never stored; only levels and labels are kept.
+A pocket/desk device built on the **Waveshare ESP32-S3-Touch-AMOLED-1.75** (466×466 round AMOLED): a pocket-watch clock that listens to its surroundings and, from v0.9, recognises sounds on the device and logs what it heard (labels and counts), shown when the screen is unlocked. Wi-Fi is used only inside the settings (updates, time). The idea is a "black box of the day": record **what happens, not what is said**. Raw audio is never stored; only levels and labels are kept.
 
 The owner is Gregorio (sysadmin, comfortable with Python, Debian, Arduino/ESP32). He usually writes in Italian: reply in the language he uses, be direct and technical, and state limits and unknowns openly. The existing code comments and on-screen strings are in Italian, and the current sketch and firmware are still named `ScatolaNera` (Italian for "black box").
 
@@ -33,8 +33,8 @@ Notes:
 ## Repository layout
 
 - `ScatolaNera/ScatolaNera.ino`: the sketch (main loop, audio, battery, screen, buttons).
-- `ScatolaNera/net.*`: network mode logic (home Wi-Fi saved in NVS, scan for the list) and OTA from the GitHub releases.
-- `ScatolaNera/netui.*`: the network mode screens (status, network list, keyboard), touch only.
+- `ScatolaNera/net.*`: network mode logic (up to 5 saved networks in NVS, scan for the list, automatic daily NTP) and OTA from the GitHub releases.
+- `ScatolaNera/netui.*`: the network mode screens (status, network list, saved networks, keyboard), touch only.
 - `ScatolaNera/keyboard.*`, `ScatolaNera/touch.*`: on-screen keyboard and CST9217 touch, ported from AmuletOS.
 - `ScatolaNera/rtc.*`: RTC PCF85063 (UTC) and system time, ported from AmuletOS.
 - `ScatolaNera/settime.*`: the "Ora e data" screen (manual time and date).
@@ -74,12 +74,13 @@ Notes:
 
 ## Network mode
 
-- Entered by holding BOOT for 2 s. Everything happens on the device (touch): the status screen (home network, updates), the list of visible networks (5 per page, swipe up/down or the "n/m" button; last entry "Altra rete..." for a hidden network) and the keyboard for the password. No hotspot and no phone involved.
+- Entered from the settings (BOOT held 2 s, then "Rete e aggiornamenti"). Everything happens on the device (touch): the status screen (network, updates, "Cerca reti", "Salvate n"), the list of visible networks (5 per page, swipe up/down or the "n/m" button; last entry "Altra rete..." for a hidden network; saved networks in violet, tapped = connect without password), the saved networks (tap = connect, "X" = forget) and the keyboard for the password. No hotspot and no phone involved.
+- Wi-Fi is **off** (`WIFI_OFF`) outside network mode and the automatic NTP sync (`radioOff()` in `net.cpp`). Connection (`linkStart/linkLoop`): async scan (max 8 s), saved networks visible sorted by RSSI first, then the others (maybe hidden), 15 s each; the one that connects moves to the top of the list.
 - The keyboard (`keyboard.*`) is ported from AmuletOS (`main/apps/keyboard.c`): same geometry and pages abc / 123 / #+=; tap a key, swipe left deletes, swipe right or BOOT cancels.
 - The touch (`touch.*`) is read by polling (CST9217 at 0x5A, protocol from AmuletOS `main/input.c`, both axes mirrored) only while unlocked or in network mode; otherwise the controller sleeps.
-- The network is saved in NVS (`scatola`: `ssid`, `pass`). Once connected it checks GitHub automatically; "Installa" (or BOOT short press on the status screen) installs.
-- BOOT short press: back (list/keyboard) or install (status). Exit: "Esci", PWR short press, BOOT held again, or 10 minutes without touches or buttons (never during a download). CPU is at 240 MHz in this mode (as when unlocked).
-- Minutes spent in network mode are logged with `reti_wifi = -1` (no scan), plus `# modalita' rete` in the CSV.
+- Networks are saved in NVS (`scatola`: `n0..n4` / `p0..p4`, index 0 = most recent; the v0.7 keys `ssid`/`pass` are migrated at boot). Once connected it checks GitHub automatically; "Installa" (or BOOT short press on the status screen) installs.
+- BOOT short press: back (list/keyboard) or install (status). Exit (back to the settings): "Esci", BOOT held again, or 10 minutes without touches or buttons (never during a download); PWR short press turns the screen off. CPU is at 240 MHz in this mode (as when unlocked).
+- Minutes with the radio on (network mode or NTP sync) are logged with `reti_wifi = -1` (0 otherwise), plus `# modalita' rete` in the CSV.
 
 ## Flashing
 
@@ -90,30 +91,29 @@ Notes:
 - **After flashing, the board stays off/black:** hold PWR for ~8 s (AXP2101 hardware power-off), then press it again.
 - If the connection fails: hold BOOT while plugging in USB.
 
-## Current firmware: v0.7 (`ScatolaNera/ScatolaNera.ino`)
+## Current firmware: v0.8 (`ScatolaNera/ScatolaNera.ino`)
 
-v0.4 = v0.3 + network mode, OTA from GitHub, web installer. v0.5 = network setup on the device (touch list + keyboard) instead of the phone hotspot. v0.6 = power states, new button scheme, menu, real time (RTC + NTP), auto power-off below 10%. v0.7a = daily file, automatic daily NTP, manual time from touch, touch sleep. v0.7b = GPS in reset, ES7210 channels 3-4 off, Wi-Fi scan every 10 minutes. The measuring part is unchanged from v0.3.
+v0.4 = v0.3 + network mode, OTA from GitHub, web installer. v0.5 = network setup on the device (touch list + keyboard) instead of the phone hotspot. v0.6 = power states, new button scheme, menu, real time (RTC + NTP), auto power-off below 10%. v0.7a = daily file, automatic daily NTP, manual time from touch, touch sleep. v0.7b = GPS in reset, ES7210 channels 3-4 off, Wi-Fi scan every 10 minutes. v0.8 = settings on BOOT 2 s, up to 5 saved networks, Wi-Fi off outside the settings (no scans), clock without rings, rings only unlocked. The measuring part is unchanged from v0.3.
 
 Structure:
-- `setup()`: turns the screen on first, then shows a checklist with OK/ERR for each step (screen+PSRAM, AXP2101, RTC, touch, ES7210, microSD, Wi-Fi). If the PSRAM framebuffer cannot be allocated, it falls back to drawing directly on the panel. At the end of boot it builds the ring table (`buildRingLut()`, at 240 MHz) and enters the clock state at 80 MHz.
+- `setup()`: turns the screen on first, then shows a checklist with OK/ERR for each step (screen+PSRAM, AXP2101, GPS reset, RTC, touch, ES7210 + channel check, microSD, Wi-Fi off with the number of saved networks). If the PSRAM framebuffer cannot be allocated, it falls back to drawing directly on the panel. At the end of boot it builds the ring table (`buildRingLut()`, at 240 MHz) and enters the clock state at 80 MHz.
 - `audioTask` (core 0): reads I2S continuously (16 kHz, 16-bit, stereo, 32 ms blocks), computes RMS and keeps the louder channel. It accumulates the per-minute energy (Leq), the peak and a smoothed live value. dB = dBFS + `DB_OFFSET` (110, **not calibrated**).
 - `buttonTask` (core 1, every 25 ms): reads the AXP2101 IRQ (PWR short / 2 s long) and the BOOT button (short on release, held 2 s). It talks to `loop()` through the `reqPwr` / `reqOff` / `reqBoot` / `reqBootLong` flags.
-- States (`UiState`, `setState()`): `ST_SCREEN_OFF` (display off, records only), `ST_CLOCK` (locked: time/date/battery at the clock brightness from the settings, redrawn only when the minute changes, pixel shift of a few px, touch not read), `ST_UNLOCKED` (details redrawn every second; a tap opens the menu; back to `ST_CLOCK` after `lockSec` without touches). Off = `powerOff()` (`pmu.shutdown()`, only the RTC keeps running). Network mode is a screen of the unlocked state.
-- Buttons: PWR short = screen off <-> clock (from unlocked or network mode: screen off); PWR long = off; BOOT short = unlock / lock (back in the menu and in network mode); BOOT held 2 s = network mode (again to leave).
-- Menu (unlocked): "Rete e aggiornamenti", "Ora e data" (`settime.*`: tap a field, then -/+, swipe up/down = ±10; saves system time + RTC), auto-lock 15/30/60 s/never (NVS `lock_s`, default 30), clock brightness bassa/media/alta (NVS `clock_bri`).
-- Time (`rtc.*`, ported from AmuletOS): the PCF85063 keeps UTC; `rtcToSystem()` at boot, TZ `CET-1CEST,M3.5.0,M10.5.0/3`; in network mode `configTzTime()` + SNTP callback, then `loop()` writes the RTC (`rtcFromSystem()`). SNTP is stopped when leaving network mode. Automatic NTP (`netSyncStart/netSyncLoop` in `net.cpp`): once a day (NVS `ntp_last`, UTC seconds) or right away if the time is invalid, short STA connection to the saved network, SNTP started once connected, at most 40 s, then disconnect; retried after 3 h on failure, never below 20% without USB. While it runs, no Wi-Fi scan (minute logged with `reti_wifi = -1`).
+- States (`UiState`, `setState()`): `ST_SCREEN_OFF` (display off, records only), `ST_CLOCK` (locked: only time without seconds, date and battery, no rings, at the clock brightness from the settings, redrawn only when the minute changes, pixel shift of a few px, touch asleep), `ST_UNLOCKED` (rings + details redrawn every second; taps do nothing yet, reserved for the sounds screen; back to `ST_CLOCK` after `lockSec` without touches). Off = `powerOff()` (`pmu.shutdown()`, only the RTC keeps running). The settings (`menuOpen`) and network mode are screens of the unlocked state.
+- Buttons: PWR short = screen off <-> clock (from unlocked or network mode: screen off); PWR long = off; BOOT short = unlock / lock (back in the settings and in network mode); BOOT held 2 s = settings from any state (again to leave; from network mode back to the settings).
+- Settings (`drawMenu()`, BOOT 2 s): "Rete e aggiornamenti", "Ora e data" (`settime.*`: tap a field, then -/+, swipe up/down = ±10; saves system time + RTC), auto-lock 15/30/60 s/never (NVS `lock_s`, default 30), clock brightness bassa/media/alta (NVS `clock_bri`).
+- Time (`rtc.*`, ported from AmuletOS): the PCF85063 keeps UTC; `rtcToSystem()` at boot, TZ `CET-1CEST,M3.5.0,M10.5.0/3`; in network mode `configTzTime()` + SNTP callback, then `loop()` writes the RTC (`rtcFromSystem()`). SNTP is stopped when leaving network mode. Automatic NTP (`netSyncStart/netSyncLoop` in `net.cpp`): once a day (NVS `ntp_last`, UTC seconds) or right away if the time is invalid, short STA connection to the saved networks (same `linkStart` logic), SNTP started once connected (max 20 s), at most 90 s overall, then radio off; retried after 3 h on failure, never below 20% without USB. The details screen shows the last NTP sync.
 - Touch: the CST9217 sleeps (`touchSleep()`, sequence from SensorLib `TouchDrvCST92xx::sleep()`) outside `ST_UNLOCKED` and network mode; `touchBegin()` (reset pulse) wakes it. Handled by `touchFor()` in `setState()` / `afterNet()`.
 - Auto power-off: below 10% without USB/charging for two minute readings in a row.
-- `loop()`: handles the button flags and the result of the async Wi-Fi scan. Every minute it closes the segment, reads the battery and writes a CSV row; every 10 minutes it starts a new scan. It redraws only when needed: clock once per minute, details every second, menu on input, nothing with the screen off; rings only when the minute changes (`ringsDirty`).
+- `loop()`: handles the button flags and the automatic NTP. Every minute it closes the segment, reads the battery and writes the CSV rows. It redraws only when needed: clock once per minute, details every second, menu on input, nothing with the screen off; rings only when the minute changes (`ringsDirty`).
 - Rings: never draw them with `fillArc` per segment (each call scans a quadrant with floats: seconds at 80 MHz, loop blocked). `buildRingLut()` stores for every ring pixel its ring/segment (`RingPx` in PSRAM); `drawRingsAll()` writes the colours straight into the canvas framebuffer. The `fillArc` path is only the fallback without PSRAM.
 - CPU: 240 MHz while unlocked or in network mode (`setState()`), 80 MHz in the clock and screen-off states.
-- Screen: three rings of 120 segments (1 segment = 1 minute, last 2 hours, radar-style). Outer = dB, middle = number of Wi-Fi networks, inner = battery % (blue charging, green gradient 100-40, yellow 40-20, red <20). Clock centre: time, date, battery. Details centre: %, voltage, live dB, networks, time, runtime estimate. (The 24 h dial with 144 segments is ROADMAP v0.8.)
+- Screen: two rings of 120 segments (1 segment = 1 minute, last 2 hours, radar-style), only while unlocked. Outer = dB, inner = battery % (blue charging, green gradient 100-40, yellow 40-20, red <20). Clock (locked): time, date, battery on black. Details centre: %, voltage, live dB, last NTP sync, time, runtime estimate.
 - Runtime estimate: resets when USB is unplugged, appears after ≥10 min and ≥2% drop.
 - ES7210: initialised by hand over Wire, with the sequence taken from the esp-bsp `es7210` driver. Standard I2S (not TDM), 16-bit, MCLK = 256×Fs = 4.096 MHz, 30 dB gain, 2.87 V bias, channels 3-4 powered down at boot (`es7210Mic34(false)`: 0x49/0x4A = 0xFF, 0x4C = 0xFF); if `dbLive` drops by more than 20 dB they are switched back on (boot step "ES7210: 4 canali").
 - GPS LC76G held in reset at boot (`gpsHoldReset()`: TCA9554 0x20, P7 output low, as AmuletOS `board_gps_enable(false)`).
-- Wi-Fi scan every `WIFI_SCAN_MIN` (10) minutes, at the start of each 10-minute block of real time (`scanPending` if the radio is busy); the per-minute `reti_wifi` repeats the last count.
-- Daily file: `/giorni/YYYY-MM-DD.csv`, one row every 10 minutes of real local time (`ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti`: Leq of the 10 minutes, peak, max networks, battery at the end, charging in the slot, minutes with screen on, minutes collected). Built from the closed minutes (`dayAdd()`), written when the slot changes and before power-off / OTA restart (`dayWrite()`); nothing without a valid time.
-- microSD log: `/scatola_nera.csv` with columns `minuto,batt_pct,batt_mv,in_carica,usb,db_medio,db_picco,reti_wifi,schermo` (minute, battery %, battery mV, charging, USB, mean dB, peak dB, Wi-Fi networks, screen: 0 off, 1 clock, 2 unlocked/network). A `# avvio v<version>` row is written at every boot, `# SPEGNIMENTO` on power-off via the button, `# BATTERIA SCARICA` on the automatic power-off, `# ora sincronizzata (NTP -> RTC)`, `# NTP automatico non riuscito`, `# ora impostata a mano`, `# modalita' rete` when entering network mode and `# riavvio per aggiornamento` before an OTA restart.
+- Daily file: `/giorni/YYYY-MM-DD.csv`, one row every 10 minutes of real local time (`ora,db_medio,db_picco,batt_pct,in_carica,min_schermo,min_radio,minuti`: Leq of the 10 minutes, peak, battery at the end, charging in the slot, minutes with screen on, minutes with Wi-Fi on, minutes collected). If an existing file starts with another header (v0.7), the new header is written again before the new rows. Built from the closed minutes (`dayAdd()`), written when the slot changes and before power-off / OTA restart (`dayWrite()`); nothing without a valid time.
+- microSD log: `/scatola_nera.csv` with columns `minuto,batt_pct,batt_mv,in_carica,usb,db_medio,db_picco,reti_wifi,schermo` (minute, battery %, battery mV, charging, USB, mean dB, peak dB, Wi-Fi: networks counted up to v0.7, from v0.8 0 = radio off / -1 = radio on, screen: 0 off, 1 clock, 2 unlocked/network). A `# avvio v<version>` row is written at every boot, `# SPEGNIMENTO` on power-off via the button, `# BATTERIA SCARICA` on the automatic power-off, `# ora sincronizzata (NTP -> RTC)`, `# NTP automatico non riuscito`, `# ora impostata a mano`, `# modalita' rete` when entering network mode and `# riavvio per aggiornamento` before an OTA restart.
 
 ## Test results
 
@@ -124,7 +124,7 @@ Structure:
 In order of expected gain (to be measured, not guaranteed):
 1. Power down the unused ES7210 channels (MIC3/MIC4, registers 0x49/0x4A and 0x4C). Done in v0.7b, to be measured.
 2. Hold the LC76G GPS in reset via TCA9554 P7 and check whether its power can be cut. Reset done in v0.7b, to be measured.
-3. Wi-Fi scan every 10 minutes instead of every minute. Done in v0.7b, to be measured.
+3. Wi-Fi scans: every 10 minutes in v0.7b, removed in v0.8 (radio off outside the settings). To be measured.
 4. 8 kHz sampling: probably not, sound classification (YAMNet) needs 16 kHz.
 5. Light sleep / power management between audio blocks (tricky with I2S always running).
 6. Optional: read the PWR button from TCA9554 P4 for an even faster response.
@@ -133,8 +133,8 @@ Method: one change at a time or as a batch, then another overnight test, compari
 
 ## Ideas for later versions
 
-- On-device sound classification (e.g. YAMNet int8 with TFLite Micro, like the IronEar project) with a two-stage design: a lightweight always-on detector plus a 1-2 s ring buffer, and the classifier running only on events, so the start of a sound is never lost.
-- Place recognition from the Wi-Fi fingerprint (visible BSSIDs), without GPS.
+- Next (ROADMAP v0.9-v0.10): on-device sound classification (YAMNet int8 with TFLite Micro + ESP-NN, model in PSRAM, loaded from a data partition or the microSD because it does not fit the 3 MB app slot) with a two-stage design: the always-on level detector plus a 1-2 s ring buffer in RAM, the classifier running only on events, so the start of a sound is never lost. Then the sounds screen with a touch "bezel" (finger turning along the edge). There is no hardware wake-on-sound on this board, and speech transcription is neither feasible nor allowed.
+- Place recognition from the Wi-Fi fingerprint: dropped in v0.8 (Wi-Fi only in the settings).
 - Activity from the IMU (steps, sitting time, in a car).
 - A wake word used as a "bookmark" (WakeNet/ESP-SR or microWakeWord).
 - Visualisations explored on the "Mockup schermo rotondo" canvas on claude.ai: Rings, Constellation (every sound is a star), Pixel collection (an icon for each thing heard), Seal of the day (generative flower), Always-on (under 2% of pixels lit).

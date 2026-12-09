@@ -12,7 +12,7 @@
 #define ROW_W 340
 #define BTN_Y 378                    // centro della fila di pulsanti in basso nella lista
 
-enum Screen { S_HOME, S_LIST, S_KB_PASS, S_KB_SSID };
+enum Screen { S_HOME, S_LIST, S_SAVED, S_KB_PASS, S_KB_SSID };
 static Screen scr = S_HOME;
 static bool dirty = true;
 static uint32_t lastDraw;
@@ -28,7 +28,9 @@ struct Btn { int cx, cy, w, h; };
 static bool hit(const Btn &b, const TouchEvent &e) {
   return e.x >= b.cx - b.w / 2 && e.x <= b.cx + b.w / 2 && e.y >= b.cy - b.h / 2 && e.y <= b.cy + b.h / 2;
 }
-static const Btn B_CHOOSE = {SCR_C, 244, 300, 54};
+static const Btn B_CHOOSE = {SCR_C - 78, 244, 150, 54};
+static const Btn B_SAVEDB = {SCR_C + 78, 244, 150, 54};
+#define FORGET_W 56                  // "X" a destra delle righe delle reti salvate
 static const Btn B_OTA    = {SCR_C, 308, 300, 54};
 static const Btn B_EXIT   = {SCR_C, 372, 180, 50};
 static const Btn B_BACK   = {SCR_C - 110, BTN_Y, 104, 46};
@@ -81,11 +83,12 @@ static void drawHome() {
     centerText("nessuna rete salvata", 112, 2, C_DIM);
   } else {
     char ssid[22];
-    strlcpy(ssid, netStaSsid(), sizeof(ssid));
-    centerText(ssid, 104, 3, C_VIOLET);
+    if (netStaSsid()[0]) strlcpy(ssid, netStaSsid(), sizeof(ssid));
+    else snprintf(ssid, sizeof(ssid), "%d reti salvate", netSavedCount());
+    centerText(ssid, 104, netStaSsid()[0] ? 3 : 2, C_VIOLET);
     switch (ns) {
       case LINK_CONNECTED:  snprintf(line, sizeof(line), "collegata  %s", netStaIp().c_str()); break;
-      case LINK_CONNECTING: snprintf(line, sizeof(line), "mi collego..."); break;
+      case LINK_CONNECTING: snprintf(line, sizeof(line), netStaSsid()[0] ? "mi collego..." : "cerco le reti salvate..."); break;
       case LINK_FAILED:     snprintf(line, sizeof(line), "collegamento non riuscito"); break;
       default:              line[0] = 0; break;
     }
@@ -112,7 +115,9 @@ static void drawHome() {
     if (w > 8) gfx->fillRoundRect(SCR_C - 150, 236, w, 16, 8, C_AMBER);
     centerText("non spegnere", 280, 2, C_DIM);
   } else {
-    button(B_CHOOSE.cx, B_CHOOSE.cy, B_CHOOSE.w, B_CHOOSE.h, "Scegli la rete", C_CARD, C_TEXT);
+    button(B_CHOOSE.cx, B_CHOOSE.cy, B_CHOOSE.w, B_CHOOSE.h, "Cerca reti", C_CARD, C_TEXT);
+    snprintf(line, sizeof(line), "Salvate %d", netSavedCount());
+    button(B_SAVEDB.cx, B_SAVEDB.cy, B_SAVEDB.w, B_SAVEDB.h, line, C_CARD, netSavedCount() ? C_TEXT : C_FAINT);
     if (os == OTA_AVAILABLE) {
       button(B_OTA.cx, B_OTA.cy, B_OTA.w, B_OTA.h, "Installa", C_AMBER, RGB565_BLACK);
     } else {
@@ -143,7 +148,7 @@ static void drawList() {
       }
       char name[19];
       strlcpy(name, aps[i].ssid, sizeof(name));
-      gfx->setTextColor(!strcmp(aps[i].ssid, netStaSsid()) ? C_VIOLET : C_TEXT);
+      gfx->setTextColor(netIsSaved(aps[i].ssid) ? C_VIOLET : C_TEXT);   // salvata: niente password
       gfx->setCursor(x + 16, y + ROW_H / 2 - 7);
       gfx->print(name);
       // segnale: 4 barre; lucchetto = "*"
@@ -165,12 +170,33 @@ static void drawList() {
   }
 }
 
+// reti salvate: tocca per collegarti, "X" per dimenticarla
+static void drawSaved() {
+  centerText("RETI SALVATE", 52, 2, C_TEXT);
+  int n = netSavedCount();
+  if (!n) centerText("nessuna rete salvata", 200, 2, C_DIM);
+  for (int i = 0; i < n && i < ROWS; i++) {
+    int y = ROW_Y0 + i * ROW_STEP, x = SCR_C - ROW_W / 2;
+    gfx->fillRoundRect(x, y, ROW_W, ROW_H, 12, C_CARD);
+    char name[19];
+    strlcpy(name, netSavedSsid(i), sizeof(name));
+    gfx->setTextSize(2);
+    gfx->setTextColor(!strcmp(netSavedSsid(i), netStaSsid()) && netSta() == LINK_CONNECTED ? C_GREEN : C_TEXT);
+    gfx->setCursor(x + 16, y + ROW_H / 2 - 7);
+    gfx->print(name);
+    gfx->fillRoundRect(x + ROW_W - FORGET_W, y, FORGET_W, ROW_H, 12, C_CARD_HI);
+    textAt(x + ROW_W - FORGET_W / 2, y + ROW_H / 2, "X", 2, C_RED);
+  }
+  centerText("tocca per collegarti, X per dimenticare", 352, 1, C_DIM);
+  button(B_RESCAN.cx, B_RESCAN.cy, B_RESCAN.w, B_RESCAN.h, "Indietro", C_CARD, C_TEXT);
+}
+
 void netUiDraw() {
   dirty = false;
   lastDraw = millis();
   if (scr == S_KB_PASS || scr == S_KB_SSID) { kbDraw(); present(); return; }
   gfx->fillScreen(RGB565_BLACK);
-  if (scr == S_HOME) drawHome(); else drawList();
+  if (scr == S_HOME) drawHome(); else if (scr == S_SAVED) drawSaved(); else drawList();
   present();
 }
 
@@ -196,10 +222,24 @@ void netUiTouch(const TouchEvent &e) {
     OtaState os = otaState();
     if (e.type != TE_TAP || os == OTA_DOWNLOADING || os == OTA_DONE) return;
     if (hit(B_CHOOSE, e)) openList();
+    else if (hit(B_SAVEDB, e)) { if (netSavedCount()) scr = S_SAVED; }
     else if (hit(B_OTA, e)) {
       if (os == OTA_AVAILABLE) otaInstall();
       else if (netSta() == LINK_CONNECTED && os != OTA_CHECKING) otaCheck();
     } else if (hit(B_EXIT, e)) netStop();
+    return;
+  }
+  if (scr == S_SAVED) {
+    if (e.type == TE_SWIPE_RIGHT) { scr = S_HOME; return; }
+    if (e.type != TE_TAP) return;
+    if (hit(B_RESCAN, e)) { scr = S_HOME; return; }
+    for (int i = 0; i < netSavedCount() && i < ROWS; i++) {
+      int y = ROW_Y0 + i * ROW_STEP, x = SCR_C - ROW_W / 2;
+      if (e.y < y || e.y > y + ROW_H || e.x < x || e.x > x + ROW_W) continue;
+      if (e.x >= x + ROW_W - FORGET_W) { netForget(i); if (!netSavedCount()) scr = S_HOME; }
+      else { netConnectSaved(i); scr = S_HOME; }
+      return;
+    }
     return;
   }
   // lista
@@ -218,6 +258,9 @@ void netUiTouch(const TouchEvent &e) {
     if (i == nAps) {                 // rete nascosta: prima il nome, poi la password
       kbOpen("nome della rete", "", 32);
       scr = S_KB_SSID;
+    } else if (netIsSaved(aps[i].ssid)) {   // gia' salvata: niente password
+      netSetWifi(aps[i].ssid, netSavedPass(aps[i].ssid));
+      scr = S_HOME;
     } else if (aps[i].open) {
       netSetWifi(aps[i].ssid, "");
       scr = S_HOME;
@@ -233,7 +276,8 @@ void netUiBoot() {
   dirty = true;
   switch (scr) {
     case S_HOME: if (otaState() == OTA_AVAILABLE) otaInstall(); break;
-    case S_LIST: scr = S_HOME; break;
+    case S_LIST:
+    case S_SAVED: scr = S_HOME; break;
     default:     scr = nAps >= 0 ? S_LIST : S_HOME; break;   // annulla la tastiera
   }
 }

@@ -1,56 +1,59 @@
 # Roadmap — Scatola Nera
 
-**L'idea:** un orologio da taschino che è anche la "scatola nera della giornata". Prima di tutto
-mostra ora e data. Poi, intorno, registra cosa succede (suoni, reti Wi-Fi, dispositivi Bluetooth,
-batteria), mai cosa viene detto: niente audio, solo livelli, conteggi, etichette e hash.
+**L'idea (rivista il 9/12/2026):** un orologio da taschino che riconosce i suoni intorno. Da
+bloccato mostra solo ora, data e batteria. Da sbloccato mostra cosa ha sentito: ogni suono
+riconosciuto (voce, cane, campanello, traffico, musica...) con quante volte e quando, e si scorre
+facendo girare il dito lungo il bordo come una ghiera. Mai audio, mai trascrizioni: solo livelli,
+etichette e conteggi. Il Wi-Fi serve solo per gli aggiornamenti e l'ora, dentro le impostazioni.
 
-Decisioni prese (questionario del 9/12/2026):
+Decisioni prese:
 
 | Tema | Scelta |
 |---|---|
 | Uso | Addosso di giorno, sulla scrivania / in carica la notte |
-| Autonomia | **Una giornata (16 h)** a batteria (oggi ~9-10 h) |
-| Riconoscimento suoni | Priorità **alta**, subito dopo il risparmio energetico |
-| Rivedere i dati | Sullo schermo + pagina web servita dalla scheda (sulla rete di casa) |
-| Dati in più | Per ora consolidare quelli che ci sono + **ora vera** (RTC + NTP) |
-| Reti Wi-Fi / BT | Solo **hash**, per uno storico di tutte quelle incontrate e quante volte (**per visita**: +1 quando ricompare dopo ≥30 min di assenza). Niente riconoscimento dei luoghi. |
-| Bluetooth | Conteggio per segmento + storico hash, come il Wi-Fi |
-| Ora | NTP dalla modalità rete + NTP automatico ogni tanto + impostazione a mano dal touch |
-| Giornate | A mezzanotte gli anelli ripartono; **un file al giorno** sulla microSD |
-| Schermata principale | Orologio: ora e data al centro, anelli sottili intorno |
-| Blocco automatico | Da sbloccato torna bloccato dopo **30 s** senza tocchi (nelle impostazioni) |
-| Batteria scarica | **Spegnimento automatico sotto il 10%**, in qualunque stato |
+| Autonomia | **Una giornata (16 h)** a batteria (v0.3: ~9-10 h) |
+| Funzione principale | **Riconoscimento dei suoni** con log e conteggi (sostituisce reti Wi-Fi e Bluetooth) |
+| Wi-Fi | **Solo nelle impostazioni** (BOOT 2 s): aggiornamenti, ora; fino a 5 reti salvate senza reinserire la password. Spento il resto del tempo, a parte l'NTP automatico giornaliero |
+| Reti Wi-Fi / BT incontrate | **Abbandonato** (serviva la radio accesa) |
+| Orologio bloccato | Solo **ora (senza secondi), data e batteria**, ridisegno una volta al minuto, luminosità bassa, niente anelli |
+| Anelli | Solo da **sbloccato** (decibel e batteria) |
+| Ora | RTC + NTP (impostazioni e automatico una volta al giorno) + a mano dal touch |
+| Giornate | Un file al giorno sulla microSD |
+| Blocco automatico | 30 s senza tocchi (nelle impostazioni) |
+| Batteria scarica | Spegnimento automatico sotto il 10%, in qualunque stato |
+| Parlato | **Niente trascrizione** (non fattibile su questa scheda e contro le regole del progetto); al massimo "qualcuno parla" come etichetta |
 
 ## Gli stati di alimentazione
 
-| Stato | Schermo | Touch | Cosa fa | Come ci si arriva |
-|---|---|---|---|---|
-| **Spento** | spento | spento | solo l'RTC tiene l'ora | PWR lungo (2 s), o batteria < 10% |
-| **Schermo spento** | spento | spento | registra i sensori; anelli aggiornati solo alla riaccensione dello schermo | PWR breve da "orologio" |
-| **Orologio (bloccato)** | luminosità bassa, ridisegno **1 volta al minuto** | spento | ora, data, batteria, anelli; ora e data si spostano di poco per non segnare l'AMOLED | PWR breve da "schermo spento"; BOOT da "sbloccato"; dopo 30 s senza tocchi |
-| **Sbloccato** | luminosità normale | attivo | menu e schermate interattive | BOOT breve da "orologio" |
+| Stato | Schermo | Touch | Wi-Fi | Cosa fa | Come ci si arriva |
+|---|---|---|---|---|---|
+| **Spento** | spento | spento | spento | solo l'RTC tiene l'ora | PWR lungo (2 s), o batteria < 10% |
+| **Schermo spento** | spento | spento | spento | ascolta e registra | PWR breve da "orologio" |
+| **Orologio (bloccato)** | luminosità bassa, ridisegno **1 volta al minuto** | spento | spento | ora, data, batteria (pixel shift) | PWR breve da "schermo spento"; BOOT da "sbloccato"; dopo 30 s senza tocchi |
+| **Sbloccato** | luminosità normale | attivo | spento | anelli e suoni (dalla v0.10) | BOOT breve da "orologio" |
+| **Impostazioni** | luminosità normale | attivo | solo in "Rete e aggiornamenti" | rete, aggiornamenti, ora, blocco, luminosità | BOOT tenuto 2 s |
 
-Tasti: **PWR breve** = schermo spento ↔ orologio · **BOOT breve** = sblocca / blocca (nei menu:
-indietro) · **PWR lungo** = spegni.
+Tasti: **PWR breve** = schermo spento ↔ orologio · **PWR lungo** = spegni · **BOOT breve** =
+sblocca / blocca (nelle impostazioni: indietro) · **BOOT 2 s** = impostazioni.
 
-**Da sbloccato** (deciso io, come chiesto): si apre un **menu tondo** come in AmuletOS, una voce
-per volta al centro (si scorre col dito, si tocca per entrare, BOOT torna indietro). Voci:
-*Suoni*, *Reti incontrate*, *Giornate*, *Impostazioni*, *Rete e aggiornamenti*. Perché il menu e
-non i gesti sull'orologio: l'orologio resta una schermata "passiva" che non deve rispondere a
-niente, e il menu si ricicla quasi tutto da AmuletOS (`menu.c`).
+## Come funziona l'ascolto (dalla v0.9)
 
-## Il quadrante
+Questa scheda non ha un microfono che si risveglia da solo con il rumore: l'ES7210 resta acceso
+e l'ESP32-S3 non può dormire profondamente mentre ascolta. Il risparmio viene da due stadi:
 
-- 24 h × 6 = **144 segmenti da 10 minuti** per anello, la giornata intera (mezzanotte in alto),
-  anelli **sottili** (non più quadratini grossi). Indicatore dell'ora attuale.
-- Quattro anelli, dall'esterno: **decibel**, **reti Wi-Fi**, **dispositivi Bluetooth**, **batteria**.
-- Colori della batteria: **blu** in carica; **verde** in gradiente da 100% a 40%; **giallo** da
-  40% a 20%; **rosso** da 20% a 0%.
-- Al centro: ora grande e data (+ batteria), con un piccolo spostamento periodico (pixel shift).
+1. **Rivelatore sempre acceso**, leggerissimo (quello di oggi: livello ogni 32 ms a 80 MHz) con
+   gli ultimi 1-2 s di audio in un buffer circolare in RAM (mai su microSD).
+2. Quando il livello sale sopra il fondo, la CPU va a 240 MHz e il **classificatore** analizza
+   il buffer (così l'inizio del suono non si perde), poi torna a 80 MHz.
+
+Classificatore: si parte da **YAMNet int8** (521 classi AudioSet, ~3,7 MB). Non entra nello slot
+del firmware (3 MB): va in una partizione dati o sulla microSD e si carica nella PSRAM (8 MB).
+Da misurare: tempo per finestra da 0,96 s (stima 0,3-0,5 s a 240 MHz con ESP-NN), consumo per
+evento, qualità. Piano B: un modello piccolo con 20-30 classi scelte (decine di KB, va addestrato).
 
 ## Versioni
 
-Ogni versione: una release su `main` (OTA), poi una notte di prova con il CSV a confronto.
+Ogni versione: una release su `main` (OTA), poi una prova sulla scheda.
 I guadagni di batteria vanno **misurati**: le stime qui sono solo ordini di grandezza.
 
 ### v0.5 — Wi-Fi sul dispositivo ✅
@@ -91,36 +94,44 @@ In due rilasci, così il risparmio si misura da solo con una prova notturna.
 - 8 kHz: probabilmente no, il riconoscimento dei suoni (v0.9, YAMNet) vuole 16 kHz.
 - Light sleep tra i blocchi audio: rimandato (difficile con l'I2S sempre acceso).
 
-### v0.8 — Nuovo quadrante e Bluetooth
-- Quadrante a 144 segmenti, quattro anelli sottili, colori della batteria, pixel shift.
-- Scansione BLE (passiva) ogni 10 minuti: numero di dispositivi per segmento.
-- Da misurare: costo della scansione BLE e convivenza con quella Wi-Fi (stessa radio).
+### v0.8 — Impostazioni e Wi-Fi spento
+- [x] BOOT 2 s apre le impostazioni: rete e aggiornamenti, ora e data, blocco automatico,
+  luminosità dell'orologio. Il tocco sullo schermo sbloccato resta libero per i suoni.
+- [x] Fino a 5 reti salvate (NVS `n0..n4` / `p0..p4`, la v0.7 si migra da sola): ci si collega
+  alla più forte tra quelle visibili, senza reinserire la password; elenco *Salvate* con "X"
+  per dimenticarle.
+- [x] Wi-Fi spento fuori dalle impostazioni: niente più scansioni né anello delle reti. L'NTP
+  automatico giornaliero usa le reti salvate e poi rispegne la radio.
+- [x] Orologio bloccato senza anelli: solo ora, data e batteria, una volta al minuto.
+- [x] Anelli (decibel e batteria) solo da sbloccato.
+- [ ] Prova: autonomia con il Wi-Fi spento (atteso un guadagno, da misurare).
 
-### v0.9 — Riconoscimento dei suoni
-- Due stadi: un rivelatore leggero sempre acceso (livello/variazione) + un buffer circolare di
-  1-2 s; il classificatore (es. YAMNet int8 con TFLite Micro) gira **solo sugli eventi**, così
-  l'inizio del suono non si perde.
-- Si salvano solo etichette e conteggi (voce, musica, traffico, cane...), mai audio.
-- Schermata *Suoni*: cosa si è sentito oggi e quando.
-- Da misurare: tempo di inferenza a 80/240 MHz e costo in batteria per evento.
+### v0.9 — Riconoscimento dei suoni (log)
+- Partizione o file per il modello, caricamento in PSRAM, TFLite Micro + ESP-NN.
+- Log-mel 64 bande da 16 kHz come YAMNet; buffer circolare di 2 s.
+- Rivelatore di eventi (soglia adattiva sul fondo), classificazione solo sugli eventi.
+- Log sulla microSD: `/suoni/AAAA-MM-GG.csv` con ora, etichetta, confidenza, durata;
+  conteggi del giorno. Mai audio.
+- Misure: tempo di inferenza, consumo per evento, falsi positivi; elenco ridotto di etichette
+  utili (le 521 di AudioSet raggruppate).
 
-### v0.10 — Storici e pagina web
-- Storico **hash** delle reti Wi-Fi (BSSID) e dei dispositivi BLE (indirizzo): prima volta
-  vista, ultima, numero di visite (nuova visita dopo ≥30 min di assenza). L'hash usa un sale
-  casuale salvato sulla scheda, così gli hash non si confrontano con altri elenchi.
-- Schermata *Reti incontrate*: totali, nuove oggi, le più frequenti (solo conteggi).
-- Pagina web servita dalla scheda in modalità rete (sulla rete di casa): giornate, grafici e
-  storici, letti dalla microSD.
+### v0.10 — Schermata dei suoni
+- Da sbloccato: i suoni del giorno con icona, numero di volte e ultima ora.
+- **Ghiera**: si scorre facendo girare il dito lungo il bordo dello schermo tondo.
+- Anelli: dB e batteria intorno, eventi come tacche sull'anello dei dB.
 
 ### Più avanti (idee, nessun impegno)
+- Quadrante 24 h (144 segmenti da 10 minuti).
+- Parola chiave come segnalibro (WakeNet di ESP-SR; MultiNet riconosce comandi brevi ma solo
+  in inglese o cinese).
 - Attività dall'IMU (passi, fermo, in auto).
-- Segnalibri: marcare un momento con un tasto o una parola chiave.
-- Altre viste dai mockup: Costellazione, Collezione pixel, Sigillo del giorno.
+- Pagina web servita dalla scheda nelle impostazioni (giornate e suoni dalla microSD).
+- Altre viste dai mockup: Costellazione (ogni suono è una stella), Collezione pixel, Sigillo del
+  giorno.
 
 ## Punti aperti
 
 - Capacità della batteria LiPo (serve per tradurre i % in mA).
 - Taratura dei dB (`DB_OFFSET` = 110 è una stima): serve un fonometro o un'app sul telefono.
 - Il test della v0.3 (8 h → 16%) era con lo schermo acceso o spento? Il CSV lo dice.
-- Pagina web vs privacy: la pagina sulla rete di casa va protetta (PIN sullo schermo, come in
-  AmuletOS).
+- Licenza e dimensione reale di YAMNet int8 su TFLite Micro: da verificare prima della v0.9.

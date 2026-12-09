@@ -26,8 +26,8 @@ code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0
 <div class="wrap">
   <h1><i></i>Scatola Nera</h1>
   <span class="ver">Firmware __VERSION__ · Waveshare ESP32-S3-Touch-AMOLED-1.75</span>
-  <p>La "scatola nera della giornata": registra cosa succede intorno (livelli sonori, reti Wi-Fi,
-    batteria), mai cosa viene detto. Questa pagina installa il firmware via USB la prima volta;
+  <p>La "scatola nera della giornata": registra cosa succede intorno (livelli sonori,
+    batteria, presto i suoni riconosciuti), mai cosa viene detto. Questa pagina installa il firmware via USB la prima volta;
     poi la scheda si aggiorna da sola via Wi-Fi.</p>
 
   <div class="card">
@@ -40,7 +40,7 @@ code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0
       <span slot="not-allowed" class="bad">Questa pagina richiede HTTPS.</span>
     </esp-web-install-button>
     <p class="note">Aggiorni una Scatola Nera gia' installata? Lascia <b>Erase device</b> deselezionato:
-      la rete Wi-Fi salvata resta. Il log sulla microSD non viene mai toccato.</p>
+      le reti Wi-Fi salvate restano. Il log sulla microSD non viene mai toccato.</p>
     <p class="note">La scheda non si vede? Prova un altro cavo (molti caricano soltanto). Altrimenti tieni
       premuto <b>BOOT</b> mentre colleghi il cavo, poi rilascialo.</p>
     <p class="note"><b>Dopo l'installazione lo schermo resta nero:</b> tieni premuto <b>PWR</b> per circa
@@ -50,24 +50,29 @@ code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0
   <div class="card">
     <h2>2 · Wi-Fi e aggiornamenti</h2>
     <ol>
-      <li>Sulla scheda tieni premuto <b>BOOT</b> per 2 secondi: compare la schermata
-        <i>Rete e aggiornamenti</i>.</li>
-      <li>Tocca <i>Scegli la rete</i>, scegli la rete di casa e scrivi la password con la tastiera
-        sullo schermo (scorri a sinistra per cancellare, <b>BOOT</b> per annullare).</li>
+      <li>Sulla scheda tieni premuto <b>BOOT</b> per 2 secondi: si aprono le <i>Impostazioni</i>.
+        Tocca <i>Rete e aggiornamenti</i>.</li>
+      <li>Tocca <i>Cerca reti</i>, scegli la rete e scrivi la password con la tastiera sullo schermo
+        (scorri a sinistra per cancellare, <b>BOOT</b> per annullare). Si possono salvare fino a 5
+        reti: la scheda usa da sola la piu' forte tra quelle visibili, senza chiedere di nuovo la
+        password. <i>Salvate</i> mostra l'elenco: tocca per collegarti, <b>X</b> per dimenticarla.</li>
       <li>Appena collegata, la scheda controlla le release su GitHub. Se c'e' una versione nuova
         tocca <i>Installa</i> (o premi <b>BOOT</b>): scarica, verifica e si riavvia.</li>
-      <li>Per uscire tocca <i>Esci</i> o premi <b>PWR</b>; dopo 10 minuti senza tocchi esce da sola.</li>
+      <li>Per uscire tocca <i>Esci</i>, tieni <b>BOOT</b> 2 s o premi <b>PWR</b>; dopo 10 minuti senza
+        tocchi esce da sola.</li>
     </ol>
-    <p class="note">La scheda si collega alla rete di casa solo in questa modalita': il resto del tempo
-      la radio fa solo una scansione al minuto per contare le reti.</p>
+    <p class="note">Il Wi-Fi e' spento il resto del tempo. Si accende da solo una volta al giorno, per meno
+      di un minuto, per rimettere l'ora giusta (NTP) se trova una rete salvata.</p>
   </div>
 
   <div class="card">
     <h2>Tasti</h2>
     <ul>
       <li><b>PWR</b> breve: schermo spento ↔ orologio · lungo (2 s): spegnimento.</li>
-      <li><b>BOOT</b> breve: sblocca / blocca (nei menu: indietro) · lungo (2 s): rete, ora e aggiornamenti.</li>
-      <li>Da sbloccato tocca lo schermo per il menu; dopo 30 s senza tocchi torna l'orologio.</li>
+      <li><b>BOOT</b> breve: sblocca / blocca (nelle impostazioni: indietro) · lungo (2 s): impostazioni
+        (rete e aggiornamenti, ora e data, blocco automatico, luminosita' dell'orologio).</li>
+      <li>Bloccato: solo ora, data e batteria, aggiornati una volta al minuto. Sbloccato: anelli
+        (decibel e batteria) e dettagli; dopo 30 s senza tocchi torna l'orologio.</li>
     </ul>
   </div>
   <p class="note"><a href="https://github.com/raxp122/Blackbox">Codice sorgente e release su GitHub</a>
