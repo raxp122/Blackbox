@@ -36,6 +36,10 @@ static char latest[24], errMsg[64], latestMd5[33];
 static int latestSize = 0;
 static bool scanning = false;
 static volatile bool ntpSynced = false;
+static volatile bool syncGot = false;      // NTP arrivato durante la sincronizzazione automatica
+static bool syncing = false, syncSntp = false;
+static uint32_t syncStart = 0;
+#define SYNC_TIMEOUT_MS 40000
 
 // ---------------- utilita' ----------------
 int versionCompare(const char *a, const char *b) {
@@ -256,6 +260,44 @@ bool netTakeNtpSync() {
   return true;
 }
 
+static void onNtp(struct timeval *) { ntpSynced = true; syncGot = true; }
+
+// ---------------- NTP automatico ----------------
+// Una sincronizzazione breve in background: si collega alla rete salvata, chiede l'ora e si
+// scollega (al massimo SYNC_TIMEOUT_MS). Niente aggiornamenti, niente schermate.
+bool netSyncStart() {
+  if (active || syncing || !savedSsid.length()) return false;
+  WiFi.scanDelete();
+  scanning = false;
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+  syncing = true;
+  syncSntp = false;
+  syncGot = false;
+  syncStart = millis();
+  Serial.println("[ntp] sincronizzazione automatica");
+  return true;
+}
+
+bool netSyncBusy() { return syncing; }
+
+int netSyncLoop() {
+  if (!syncing) return 0;
+  if (!syncSntp && WiFi.status() == WL_CONNECTED) {
+    // l'SNTP parte a collegamento fatto: la prima richiesta non va persa
+    sntp_set_time_sync_notification_cb(onNtp);
+    configTzTime(TZ_ROME, "pool.ntp.org", "time.google.com");
+    syncSntp = true;
+  }
+  bool got = syncGot;
+  if (!got && millis() - syncStart < SYNC_TIMEOUT_MS) return 0;
+  if (syncSntp) esp_sntp_stop();
+  WiFi.disconnect(false);
+  syncing = false;
+  Serial.printf("[ntp] %s\n", got ? "ok" : "non riuscita");
+  return got ? 1 : -1;
+}
+
 // ---------------- Ciclo di vita ----------------
 void netBegin(const char *fwVersion, void (*beforeRestart)()) {
   fwVer = fwVersion;
@@ -267,10 +309,11 @@ void netBegin(const char *fwVersion, void (*beforeRestart)()) {
 
 void netStart() {
   if (active) return;
+  if (syncing) { if (syncSntp) esp_sntp_stop(); syncing = false; }   // la modalita' rete fa anche l'NTP
   WiFi.scanDelete();
   scanning = false;
   WiFi.mode(WIFI_STA);
-  sntp_set_time_sync_notification_cb([](struct timeval *) { ntpSynced = true; });
+  sntp_set_time_sync_notification_cb(onNtp);
   configTzTime(TZ_ROME, "pool.ntp.org", "time.google.com");
   active = true;
   lastActivity = millis();

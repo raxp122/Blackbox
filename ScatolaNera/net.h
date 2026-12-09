@@ -22,7 +22,11 @@ NetSta netSta();
 const char *netStaSsid();
 String netStaIp();
 bool netTakeNtpSync();         // true una volta dopo ogni sincronizzazione NTP
-void netActivity();            // un tocco o un tasto: rimanda lo spegnimento automatico
+void netActivity();
+// NTP automatico (fuori dalla modalita' rete): collegamento breve alla rete salvata
+bool netSyncStart();           // false se non c'e' una rete salvata o la rete e' gia' in uso
+bool netSyncBusy();
+int netSyncLoop();             // 0 = in corso o ferma, 1 = ora arrivata, -1 = non riuscita            // un tocco o un tasto: rimanda lo spegnimento automatico
 
 struct NetAp { char ssid[33]; int8_t rssi; bool open; };
 void netScanStart();

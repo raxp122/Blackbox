@@ -39,6 +39,8 @@ static bool readRaw(int *x, int *y) {
 }
 
 bool touchBegin() {
+  down = false;
+  releaseCnt = 0;
   pinMode(TP_RESET, OUTPUT);
   digitalWrite(TP_RESET, LOW);
   delay(10);
@@ -46,6 +48,42 @@ bool touchBegin() {
   delay(50);
   Wire.beginTransmission(TOUCH_ADDR);
   return Wire.endTransmission() == 0;
+}
+
+static bool cmd(uint8_t a, uint8_t b) {
+  Wire.beginTransmission(TOUCH_ADDR);
+  Wire.write(a);
+  Wire.write(b);
+  return Wire.endTransmission() == 0;
+}
+
+static uint8_t readMode(int n) {
+  uint8_t r[4] = {0};
+  Wire.beginTransmission(TOUCH_ADDR);
+  Wire.write(0x00);
+  Wire.write(0x02);
+  if (Wire.endTransmission(false) != 0) return 0;
+  if (Wire.requestFrom(TOUCH_ADDR, n) != n) return 0;
+  for (int i = 0; i < n; i++) r[i] = Wire.read();
+  return r[1];
+}
+
+// Sequenza di TouchDrvCST92xx::sleep() (SensorLib): modalita' comandi (0xD11E), modalita'
+// "debug info" (0xD101), poi sleep (0xD105). Si risveglia solo con il reset (touchBegin()).
+bool touchSleep() {
+  bool ok = false;
+  for (int i = 0; i < 3 && !ok; i++) {
+    cmd(0xD1, 0x1E);
+    cmd(0xD1, 0x1E);
+    ok = readMode(4) == 0x1E;
+    if (!ok) delay(20);
+  }
+  if (!ok) return false;
+  if (!cmd(0xD1, 0x01)) return false;
+  readMode(2);
+  delay(10);
+  down = false;
+  return cmd(0xD1, 0x05);
 }
 
 bool touchDown() { return down; }

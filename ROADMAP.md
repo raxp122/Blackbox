@@ -70,14 +70,25 @@ I guadagni di batteria vanno **misurati**: le stime qui sono solo ordini di gran
   senza Wi-Fi: l'ora deve essere giusta).
 
 ### v0.7 — Giornate e risparmio energetico (obiettivo 16 h)
-- NTP automatico una volta al giorno sulla rete salvata (pochi secondi di radio, da misurare);
-  impostazione a mano di ora e data dal touch.
-- Un file al giorno: `/giorni/AAAA-MM-GG.csv` (una riga ogni 10 minuti, con data e ora vere) e il
-  log tecnico per la curva di scarica.
-- Touch in sleep (CST9217) fuori da "sbloccato"; orologio bloccato con la CPU il più possibile ferma.
-- Le voci di risparmio di `CLAUDE.md`, una alla volta con prova notturna: canali inutili
-  dell'ES7210, GPS LC76G in reset (TCA9554 P7), scansioni Wi-Fi ogni 10 minuti (allineate ai
-  segmenti), 8 kHz, light sleep tra i blocchi audio.
+In due rilasci, così il risparmio si misura da solo con una prova notturna.
+
+**0.7a — Giornate** (in corso)
+- [x] NTP automatico una volta al giorno sulla rete salvata (collegamento breve, al massimo
+  40 s; dopo un tentativo fallito riprova tra 3 ore; mai sotto il 20% senza USB). Ultima
+  sincronizzazione nell'NVS (`ntp_last`).
+- [x] Ora e data a mano dal touch (menu > "Ora e data"), scritte anche nell'RTC.
+- [x] Un file al giorno: `/giorni/AAAA-MM-GG.csv`, una riga ogni 10 minuti di ora vera
+  (`ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti`); resta il log
+  tecnico al minuto per la curva di scarica.
+- [x] Touch (CST9217) in sleep fuori da "sbloccato" e dalla modalità rete; risveglio con il reset.
+- [ ] Prova sulla scheda: il touch si risveglia ogni volta? Il file del giorno ha le righe giuste?
+
+**0.7b — Risparmio** (le voci di `CLAUDE.md`, poi prova notturna)
+- GPS LC76G tenuto in reset (TCA9554 P7, come `board_gps_enable(false)` in AmuletOS).
+- Canali inutili dell'ES7210 spenti (MIC3/MIC4).
+- Scansioni Wi-Fi ogni 10 minuti, allineate alle righe del file del giorno.
+- 8 kHz: probabilmente no, il riconoscimento dei suoni (v0.9, YAMNet) vuole 16 kHz.
+- Light sleep tra i blocchi audio: rimandato (difficile con l'I2S sempre acceso).
 
 ### v0.8 — Nuovo quadrante e Bluetooth
 - Quadrante a 144 segmenti, quattro anelli sottili, colori della batteria, pixel shift.
