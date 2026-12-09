@@ -1,11 +1,14 @@
 /*
-  Scatola Nera v0.9 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
+  Scatola Nera v0.10 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
   -------------------------------------------------------------------------
   - Microfono (ES7210) sempre attivo: livello in dB ogni ~32 ms, media al minuto
   - Riconoscimento dei suoni sulla scheda (YAMNet int8, TFLite Micro): parte solo quando il
     livello sale sopra il fondo, scrive in /suoni/AAAA-MM-GG.csv cosa ha sentito (etichetta,
     confidenza, durata, picco), mai l'audio. Il modello sta nella partizione "ffat" e si
     scarica dalle impostazioni (Rete e aggiornamenti) o con l'installer web
+  - Da sbloccato: i suoni di oggi con la ghiera (il dito gira lungo il bordo): riassunto, poi una
+    scheda per ogni suono (volte, ultima ora, esempio, sicurezza); tacche viola sull'anello dei dB
+  - Diagnostica in QR (impostazioni) e pagina della scheda in modalita' rete (log e CSV)
   - Wi-Fi spento: si accende solo nelle impostazioni (rete e aggiornamenti) e per l'NTP
     automatico una volta al giorno
   - Risparmio: GPS LC76G tenuto in reset, canali 3-4 dell'ES7210 spenti (i microfoni sono 2)
@@ -26,7 +29,7 @@
   - Touch in sleep fuori dallo stato sbloccato e dalla modalita' rete
 
   Versione: FW_SERIES qui sotto + numero di build della CI (build_info.h, scritto dalla CI,
-  mai in git). Una build locale si chiama "0.9.0-dev".
+  mai in git). Una build locale si chiama "0.10.0-dev".
 
   Build: Arduino-ESP32 core 3.3.10, scheda "ESP32S3 Dev Module",
          Flash 16MB, Partition "16M Flash (3MB APP/9.9MB FATFS)", PSRAM "OPI PSRAM",
@@ -56,7 +59,7 @@
 #include "qr.h"
 
 // ---------------- Versione ----------------
-#define FW_SERIES        "0.9"
+#define FW_SERIES        "0.10"
 #if __has_include("build_info.h")
 #include "build_info.h"          // #define FW_BUILD "<numero build CI>"
 #endif
@@ -774,7 +777,7 @@ static void drawDetails() {
 }
 
 // Impostazioni (BOOT tenuto 2 s): salvate nell'NVS. Il touch dello stato sbloccato restera'
-// ai suoni (v0.9-0.10); per ora un tocco sui dettagli non fa nulla.
+// ai suoni: un tocco passa dai suoni ai dettagli e viceversa.
 static const int LOCK_CHOICES[] = {15, 30, 60, 0};        // secondi, 0 = mai
 static const int CLOCK_BRI_CHOICES[] = {25, 50, 90};      // luminosita' dell'orologio bloccato
 static const char *CLOCK_BRI_NAMES[] = {"bassa", "media", "alta"};

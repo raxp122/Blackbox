@@ -119,9 +119,12 @@ In due rilasci, così il risparmio si misura da solo con una prova notturna.
   positivi; ritoccare soglie e gruppi.
 
 ### v0.10 — Schermata dei suoni
-- Da sbloccato: i suoni del giorno con icona, numero di volte e ultima ora.
-- **Ghiera**: si scorre facendo girare il dito lungo il bordo dello schermo tondo.
-- Anelli: dB e batteria intorno, eventi come tacche sull'anello dei dB.
+- [x] Da sbloccato: i suoni del giorno, una scheda per suono con numero di volte, ultima ora,
+  esempio di etichetta e sicurezza (icone: più avanti, servono disegni a pixel).
+- [x] **Ghiera**: si scorre facendo girare il dito lungo il bordo dello schermo tondo (o swipe).
+- [x] Anelli: dB e batteria intorno, i minuti con un suono come tacche viola sull'anello dei dB.
+- [x] Diagnostica da condividere: QR nelle impostazioni e pagina della scheda in modalità rete.
+- [ ] Prova sulla scheda: sensibilità della ghiera (24° per voce), leggibilità delle schede.
 
 ### Più avanti (idee, nessun impegno)
 - Quadrante 24 h (144 segmenti da 10 minuti).
