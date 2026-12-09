@@ -11,6 +11,11 @@ void centerText(const char *s, int y, uint8_t size, uint16_t color);
 void textAt(int cx, int cy, const char *s, uint8_t size, uint16_t color);   // centrato su (cx, cy)
 void button(int cx, int cy, int w, int h, const char *label, uint16_t bg, uint16_t fg);
 
+// Tipi usati nelle firme delle funzioni dello sketch: devono stare in un header, perche' il
+// preprocessore Arduino mette i prototipi automatici prima di qualunque tipo definito nel .ino.
+enum UiState { ST_SCREEN_OFF, ST_CLOCK, ST_UNLOCKED };   // stati dello schermo
+struct MenuBtn { int cy, w; };                            // pulsante del menu (centro y, larghezza)
+
 // colori comuni
 #define C_TEXT   RGB565(232, 230, 225)
 #define C_DIM    RGB565(154, 151, 143)

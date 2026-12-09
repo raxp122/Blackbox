@@ -1,21 +1,23 @@
 /*
-  Scatola Nera v0.5 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
+  Scatola Nera v0.6 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
   -------------------------------------------------------------------------
   - Microfono (ES7210) sempre attivo: livello in dB ogni ~32 ms, media al minuto
   - Scansione reti Wi-Fi una volta al minuto (solo conteggio, nessuna connessione)
   - Batteria letta dall'AXP2101 ogni minuto + stima dell'autonomia
   - Tre anelli da 120 spicchi (1 spicchio = 1 minuto, ultime 2 ore a "radar"):
       esterno = decibel, medio = reti Wi-Fi, interno = batteria
-  - Tasto PWR: pressione breve = schermo acceso/spento
-               pressione lunga (2 s) = spegnimento del dispositivo
-  - Tasto BOOT: pressione breve = schermo acceso/spento
-                tenuto 2 s = modalita' rete: scelta del Wi-Fi di casa sullo schermo (lista +
-                tastiera touch) e aggiornamenti dalle release GitHub. In modalita' rete:
-                BOOT breve = indietro / installa, PWR breve o BOOT tenuto = esci.
+  - Stati: SCHERMO SPENTO (registra soltanto), OROLOGIO bloccato (ora e data, luminosita' bassa,
+    un ridisegno al minuto, touch ignorato), SBLOCCATO (dettagli + menu al touch, torna
+    bloccato dopo 30 s senza tocchi), SPENTO (resta solo l'RTC). Sotto il 10% si spegne da solo.
+  - Tasto PWR: breve = schermo spento <-> orologio; lungo (2 s) = spegnimento
+  - Tasto BOOT: breve = sblocca / blocca (nel menu e in rete: indietro)
+                tenuto 2 s = modalita' rete: Wi-Fi di casa sullo schermo (lista + tastiera),
+                ora via NTP (scritta nell'RTC) e aggiornamenti dalle release GitHub
+  - Ora vera dall'RTC PCF85063 (UTC), mostrata in ora italiana con l'ora legale
   - Se c'è una microSD: log al minuto in /scatola_nera.csv per la curva di scarica
 
   Versione: FW_SERIES qui sotto + numero di build della CI (build_info.h, scritto dalla CI,
-  mai in git). Una build locale si chiama "0.5.0-dev".
+  mai in git). Una build locale si chiama "0.6.0-dev".
 
   Build: Arduino-ESP32 core 3.3.10, scheda "ESP32S3 Dev Module",
          Flash 16MB, Partition "16M Flash (3MB APP/9.9MB FATFS)", PSRAM "OPI PSRAM",
@@ -29,6 +31,8 @@
 #include <SD_MMC.h>
 #include <ESP_I2S.h>
 #include <esp_ota_ops.h>
+#include <Preferences.h>
+#include <time.h>
 #include "pin_config.h"          // pin della scheda (definisce anche XPOWERS_CHIP_AXP2101)
 #include "XPowersLib.h"
 #include "Arduino_GFX_Library.h"
@@ -36,9 +40,10 @@
 #include "netui.h"
 #include "touch.h"
 #include "ui.h"
+#include "rtc.h"
 
 // ---------------- Versione ----------------
-#define FW_SERIES        "0.5"
+#define FW_SERIES        "0.6"
 #if __has_include("build_info.h")
 #include "build_info.h"          // #define FW_BUILD "<numero build CI>"
 #endif
@@ -50,7 +55,8 @@
 // ---------------- Impostazioni ----------------
 #define CPU_MHZ          80      // 80 MHz basta e risparmia batteria
 #define CPU_MHZ_NET      240     // solo in modalita' rete (TLS e download)
-#define BRIGHTNESS       160     // 0-255
+#define BRIGHTNESS       160     // 0-255, sbloccato (l'orologio bloccato usa le impostazioni)
+#define LOW_BATT_PCT     10      // sotto: spegnimento automatico (senza USB)
 #define SAMPLE_RATE      16000
 #define DB_OFFSET        110.0f  // dBFS -> dB "stimati": da tarare con un fonometro/app sul telefono
 #define DB_MIN           30.0f   // scala colori dell'anello dB
@@ -81,7 +87,8 @@ extern "C" bool verifyRollbackLater() { return true; }
 // ---------------- Stato ----------------
 static float ringDb[SEGMENTS];
 static int16_t ringWifi[SEGMENTS];
-static int16_t ringBatt[SEGMENTS];
+static int16_t ringBatt[SEGMENTS];      // % (bit 0-7) + RING_CHARGING
+#define RING_CHARGING 0x100
 
 portMUX_TYPE audioMux = portMUX_INITIALIZER_UNLOCKED;
 volatile double energySum = 0;   // somma dei valori quadratici medi del minuto
@@ -90,7 +97,6 @@ volatile float dbPeakMinute = -200;
 volatile float dbLive = 0;
 volatile uint32_t audioBlocks = 0;
 
-bool screenOn = true;
 bool sdOk = false;
 bool es7210Ok = false;
 bool touchOk = false;
@@ -192,12 +198,12 @@ static void readBattery() {
 }
 
 // ---------------- Log su microSD ----------------
-static void logMinute(uint32_t minute, float leq, float peak, int wifi) {
+static void logMinute(uint32_t minute, float leq, float peak, int wifi, int scr) {
   if (!sdOk) return;
   File f = SD_MMC.open(LOG_PATH, FILE_APPEND);
   if (!f) { sdOk = false; return; }
   f.printf("%lu,%d,%d,%d,%d,%.1f,%.1f,%d,%d\n", (unsigned long)minute, battPct, battMv,
-           charging ? 1 : 0, vbus ? 1 : 0, leq, peak, wifi, screenOn ? 1 : 0);
+           charging ? 1 : 0, vbus ? 1 : 0, leq, peak, wifi, scr);
   f.close();
 }
 
@@ -228,6 +234,15 @@ void centerText(const char *s, int y, uint8_t size, uint16_t color) {
   gfx->print(s);
 }
 
+// come centerText, spostato di dx (pixel shift dell'orologio)
+static void centerTextAt(const char *s, int y, uint8_t size, uint16_t color, int dx) {
+  int w = strlen(s) * 6 * size;
+  gfx->setTextSize(size);
+  gfx->setTextColor(color);
+  gfx->setCursor(233 - w / 2 + dx, y);
+  gfx->print(s);
+}
+
 // testo centrato su un punto (il carattere 6x8 ha il disegno in 5x7)
 void textAt(int cx, int cy, const char *s, uint8_t size, uint16_t color) {
   int w = strlen(s) * 6 * size - size;
@@ -242,6 +257,17 @@ void button(int cx, int cy, int w, int h, const char *label, uint16_t bg, uint16
   textAt(cx, cy, label, 2, fg);
 }
 
+// Colori della batteria: blu in carica, verde (sfumato) 100-40%, giallo 40-20%, rosso sotto il 20%
+static uint16_t battColor(int pct, bool inCharge) {
+  if (inCharge) return RGB565(90, 160, 255);
+  if (pct >= 40) {
+    float t = (pct - 40) / 60.0f;                   // 0 a 40%, 1 a 100%
+    return RGB565((uint8_t)(170 - 77 * t), (uint8_t)(200 + 11 * t), (uint8_t)(70 + 88 * t));
+  }
+  if (pct >= 20) return RGB565(242, 193, 78);
+  return RGB565(255, 107, 89);
+}
+
 static void drawRing(int rOut, int rIn, int kind, uint32_t curMinute) {
   const uint16_t empty = RGB565(22, 22, 28);
   for (int i = 0; i < SEGMENTS; i++) {
@@ -252,8 +278,7 @@ static void drawRing(int rOut, int rIn, int kind, uint32_t curMinute) {
     } else if (kind == 1 && ringWifi[i] >= 0) {
       c = mix565(157, 140, 255, 0.15f + 0.85f * ringWifi[i] / (float)WIFI_MAX);
     } else if (kind == 2 && ringBatt[i] >= 0) {
-      int p = ringBatt[i];
-      c = p > 50 ? RGB565(93, 211, 158) : p > 20 ? RGB565(242, 193, 78) : RGB565(255, 107, 89);
+      c = battColor(ringBatt[i] & 0xFF, ringBatt[i] & RING_CHARGING);
     }
     gfx->fillArc(233, 233, rOut, rIn, a0, a1, c);
   }
@@ -264,9 +289,9 @@ static void drawRing(int rOut, int rIn, int kind, uint32_t curMinute) {
 }
 
 static bool ringsDirty = true;     // gli anelli si ridisegnano solo quando cambia il minuto
+static bool uiDirty = true;        // ridisegno richiesto (cambio di stato, tocco)
 
-static void drawScreen() {
-  if (netActive()) { netUiDraw(); ringsDirty = true; return; }
+static void drawRings() {
   uint32_t minute = millis() / 60000;
   if (ringsDirty || !useCanvas) {
     gfx->fillScreen(RGB565_BLACK);
@@ -277,56 +302,141 @@ static void drawScreen() {
   } else {
     gfx->fillCircle(233, 233, 154, RGB565_BLACK);   // ripulisce solo il centro
   }
+}
 
+// Orologio (bloccato): ora e data al centro, spostate di poco ogni minuto per non segnare l'AMOLED
+static const char *GIORNI[] = {"dom", "lun", "mar", "mer", "gio", "ven", "sab"};
+static const char *MESI[] = {"gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"};
+
+static void drawClock() {
+  ringsDirty = true;                 // una volta al minuto si ridisegna tutto
+  drawRings();
+  uint32_t m = millis() / 60000;
+  int dx = (int)((m * 7) % 13) - 6, dy = (int)((m * 5) % 13) - 6;
+  char line[32];
+  if (battPct >= 0) snprintf(line, sizeof(line), "%d%%", battPct); else snprintf(line, sizeof(line), "--%%");
+  gfx->setTextSize(2);
+  gfx->setTextColor(battPct >= 0 ? battColor(battPct, charging) : C_DIM);
+  gfx->setCursor(233 - (int)strlen(line) * 6 + dx, 158 + dy);
+  gfx->print(line);
+  if (clockValid()) {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    snprintf(line, sizeof(line), "%02d:%02d", t.tm_hour, t.tm_min);
+    centerTextAt(line, 200 + dy, 8, C_TEXT, dx);
+    snprintf(line, sizeof(line), "%s %d %s", GIORNI[t.tm_wday], t.tm_mday, MESI[t.tm_mon]);
+    centerTextAt(line, 286 + dy, 2, C_DIM, dx);
+  } else {
+    centerTextAt("--:--", 200 + dy, 8, C_FAINT, dx);
+    centerTextAt("ora da impostare:", 280 + dy, 1, C_DIM, dx);
+    centerTextAt("BOOT 2 s, rete di casa", 294 + dy, 1, C_DIM, dx);
+  }
+  present();
+}
+
+// Sbloccato: i dettagli di sempre; un tocco al centro apre il menu
+static void drawDetails() {
+  drawRings();
   char line[48];
   if (battPct >= 0) snprintf(line, sizeof(line), "%d%%", battPct); else snprintf(line, sizeof(line), "--%%");
-  centerText(line, 120, 7, RGB565(232, 230, 225));
+  centerText(line, 100, 6, battPct >= 0 ? battColor(battPct, charging) : C_TEXT);
 
   snprintf(line, sizeof(line), "%.2f V %s", battMv / 1000.0f, charging ? "IN CARICA" : (vbus ? "USB" : "BATTERIA"));
-  centerText(line, 186, 2, RGB565(154, 151, 143));
+  centerText(line, 160, 2, C_DIM);
 
   snprintf(line, sizeof(line), "%.0f dB", (double)dbLive);
-  centerText(line, 218, 3, es7210Ok ? RGB565(255, 181, 71) : RGB565(255, 107, 89));
+  centerText(line, 190, 3, es7210Ok ? C_AMBER : C_RED);
 
   if (lastWifiCount >= 0) snprintf(line, sizeof(line), "%d reti Wi-Fi", lastWifiCount);
   else snprintf(line, sizeof(line), "Wi-Fi: scansione...");
-  centerText(line, 254, 2, RGB565(157, 140, 255));
+  centerText(line, 226, 2, C_VIOLET);
 
-  uint32_t s = millis() / 1000;
-  snprintf(line, sizeof(line), "acceso %02lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
-  centerText(line, 282, 2, RGB565(154, 151, 143));
+  if (clockValid()) {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    snprintf(line, sizeof(line), "%02d:%02d:%02d  %d %s", t.tm_hour, t.tm_min, t.tm_sec, t.tm_mday, MESI[t.tm_mon]);
+  } else {
+    uint32_t s = millis() / 1000;
+    snprintf(line, sizeof(line), "acceso %02lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+  }
+  centerText(line, 254, 2, C_DIM);
 
   if (estHours > 0) snprintf(line, sizeof(line), "autonomia ~%.1f h", estHours);
   else if (charging || vbus) snprintf(line, sizeof(line), "stacca l'USB per la stima");
   else snprintf(line, sizeof(line), "stima in corso...");
-  centerText(line, 310, 2, RGB565(93, 211, 158));
+  centerText(line, 282, 2, C_GREEN);
 
-  centerText(sdOk ? "SD: log attivo" : "SD: assente", 340, 1, RGB565(110, 110, 120));
-  if (otaState() == OTA_AVAILABLE) snprintf(line, sizeof(line), "v%s - nuova: tieni BOOT", FW_VERSION);
-  else snprintf(line, sizeof(line), "v%s - tieni BOOT: rete", FW_VERSION);
-  centerText(line, 356, 1, RGB565(110, 110, 120));
+  centerText(sdOk ? "SD: log attivo" : "SD: assente", 312, 1, C_FAINT);
+  if (otaState() == OTA_AVAILABLE) snprintf(line, sizeof(line), "v%s - aggiornamento pronto", FW_VERSION);
+  else snprintf(line, sizeof(line), "v%s", FW_VERSION);
+  centerText(line, 328, 1, C_FAINT);
+  centerText("tocca per il menu", 350, 1, C_DIM);
   present();
 }
 
-static void setScreen(bool on) {
-  screenOn = on;
-  if (on) {
-    ringsDirty = true;
-    panel->displayOn();
-    panel->setBrightness(BRIGHTNESS);
-    drawScreen();
-  } else {
+// Menu (da sbloccato): impostazioni salvate nell'NVS
+static const int LOCK_CHOICES[] = {15, 30, 60, 0};        // secondi, 0 = mai
+static const int CLOCK_BRI_CHOICES[] = {25, 50, 90};      // luminosita' dell'orologio bloccato
+static const char *CLOCK_BRI_NAMES[] = {"bassa", "media", "alta"};
+static Preferences cfg;
+static int lockSec = 30, clockBriIdx = 0;
+
+static const MenuBtn M_NET = {150, 320}, M_LOCK = {216, 320}, M_BRI = {282, 320}, M_BACK = {360, 180};
+static bool menuHit(const MenuBtn &b, int x, int y) { return abs(x - 233) <= b.w / 2 && abs(y - b.cy) <= 27; }
+
+static void drawMenu() {
+  gfx->fillScreen(RGB565_BLACK);
+  centerText("MENU", 76, 3, C_TEXT);
+  char t[40];
+  button(233, M_NET.cy, M_NET.w, 54, "Rete e aggiornamenti", C_CARD, C_TEXT);
+  if (lockSec) snprintf(t, sizeof(t), "Blocco auto: %d s", lockSec); else snprintf(t, sizeof(t), "Blocco auto: mai");
+  button(233, M_LOCK.cy, M_LOCK.w, 54, t, C_CARD, C_TEXT);
+  snprintf(t, sizeof(t), "Orologio: %s", CLOCK_BRI_NAMES[clockBriIdx]);
+  button(233, M_BRI.cy, M_BRI.w, 54, t, C_CARD, C_TEXT);
+  button(233, M_BACK.cy, M_BACK.w, 50, "Indietro", C_CARD, C_TEXT);
+  present();
+}
+
+// ---------------- Stati dello schermo ----------------
+// SPENTO (pmu.shutdown, resta solo l'RTC) -> powerOff()
+// SCHERMO SPENTO: registra i sensori; nessun disegno
+// OROLOGIO (bloccato): luminosita' bassa, ridisegno una volta al minuto, touch ignorato
+// SBLOCCATO: dettagli e menu, touch attivo; torna bloccato dopo lockSec senza tocchi
+static UiState uiState = ST_CLOCK;
+static bool menuOpen = false;
+static uint32_t lastInput = 0, lastClockKey = 0;
+
+static void setState(UiState st) {
+  uiState = st;
+  menuOpen = false;
+  ringsDirty = true;
+  uiDirty = true;
+  lastInput = millis();
+  if (st == ST_SCREEN_OFF) {
     panel->setBrightness(0);
     panel->displayOff();
+    return;
   }
+  panel->displayOn();
+  panel->setBrightness(st == ST_CLOCK ? CLOCK_BRI_CHOICES[clockBriIdx] : BRIGHTNESS);
 }
 
-static void powerOff() {
-  if (!screenOn) { panel->displayOn(); panel->setBrightness(BRIGHTNESS); }
+static void drawScreen() {
+  uiDirty = false;
+  if (netActive()) { netUiDraw(); ringsDirty = true; return; }
+  if (uiState == ST_CLOCK) drawClock();
+  else if (uiState == ST_UNLOCKED) { if (menuOpen) drawMenu(); else drawDetails(); }
+}
+
+static void powerOff(const char *why) {
+  panel->displayOn();
+  panel->setBrightness(BRIGHTNESS);
   gfx->fillScreen(RGB565_BLACK);
-  centerText("SPEGNIMENTO", 222, 3, RGB565(232, 230, 225));
+  centerText(why, 222, 3, C_TEXT);
   present();
-  if (sdOk) { logNote("spegnimento"); SD_MMC.end(); }
+  if (sdOk) { logNote(why); SD_MMC.end(); }
   delay(800);
   panel->setBrightness(0);
   panel->displayOff();
@@ -342,14 +452,14 @@ static void enterNet() {
   netUiEnter();
   netThisMinute = true;
   logNote("modalita' rete");
-  if (!screenOn) setScreen(true); else drawScreen();
+  setState(ST_UNLOCKED);             // la modalita' rete e' una schermata dello stato sbloccato
+  drawScreen();
 }
 
-// dopo l'uscita (tasto o 10 minuti senza nessuno collegato)
+// dopo l'uscita (Esci, PWR, o 10 minuti senza tocchi): si torna ai dettagli, sbloccato
 static void afterNet() {
   setCpuFrequencyMhz(CPU_MHZ);
-  ringsDirty = true;
-  if (screenOn) drawScreen();
+  if (uiState != ST_SCREEN_OFF) setState(ST_UNLOCKED);
 }
 
 static void leaveNet() {
@@ -442,6 +552,12 @@ void setup() {
   }
   bootStep("batteria AXP2101", pmuOk);
   pinMode(BTN_BOOT, INPUT_PULLUP);
+  // ora: l'RTC tiene l'UTC anche a scheda spenta (scritto dall'NTP in modalita' rete)
+  RtcStatus rs = pmuOk ? rtcToSystem() : RTC_NO_CHIP;
+  bootStep(rs == RTC_OK ? "ora dall'RTC" : rs == RTC_NO_CHIP ? "RTC assente" : "ora da impostare", rs == RTC_OK);
+  cfg.begin("scatola", false);
+  lockSec = cfg.getInt("lock_s", 30);
+  clockBriIdx = constrain(cfg.getInt("clock_bri", 0), 0, 2);
   // touch: per ora serve solo in modalita' rete (lista reti e tastiera)
   touchOk = touchBegin();
   bootStep("touch CST9217", touchOk);
@@ -483,31 +599,74 @@ void setup() {
   setCpuFrequencyMhz(CPU_MHZ);
   readBattery();
   delay(1200);
-  drawScreen();
+  setState(ST_CLOCK);                // si parte dall'orologio bloccato
 }
+
+// Tocchi da sbloccato (fuori dalla modalita' rete): dettagli -> menu -> impostazioni
+static void handleTouch(const TouchEvent &e) {
+  if (e.type == TE_NONE) return;
+  lastInput = millis();
+  if (e.type != TE_TAP) return;
+  if (!menuOpen) { menuOpen = true; uiDirty = true; return; }
+  if (menuHit(M_NET, e.x, e.y)) { enterNet(); return; }
+  if (menuHit(M_LOCK, e.x, e.y)) {
+    int n = sizeof(LOCK_CHOICES) / sizeof(LOCK_CHOICES[0]), i = 0;
+    while (i < n && LOCK_CHOICES[i] != lockSec) i++;
+    lockSec = LOCK_CHOICES[(i + 1) % n];
+    cfg.putInt("lock_s", lockSec);
+  } else if (menuHit(M_BRI, e.x, e.y)) {
+    clockBriIdx = (clockBriIdx + 1) % 3;
+    cfg.putInt("clock_bri", clockBriIdx);
+  } else if (menuHit(M_BACK, e.x, e.y)) {
+    menuOpen = false;
+    ringsDirty = true;
+  }
+  uiDirty = true;
+}
+
+// codice dello schermo per il CSV: 0 spento, 1 orologio, 2 sbloccato (o modalita' rete)
+static int screenCode() { return uiState == ST_SCREEN_OFF ? 0 : uiState == ST_CLOCK ? 1 : 2; }
 
 void loop() {
   // Richieste dal task dei tasti
-  if (reqOff) { reqOff = false; powerOff(); }
-  if (reqPwr) { reqPwr = false; if (netActive()) leaveNet(); else setScreen(!screenOn); }
-  if (reqBoot) {
+  if (reqOff) { reqOff = false; powerOff("SPEGNIMENTO"); }
+  if (reqPwr) {                      // PWR breve: schermo spento <-> orologio
+    reqPwr = false;
+    if (netActive()) { leaveNet(); if (!netActive()) setState(ST_SCREEN_OFF); }
+    else setState(uiState == ST_SCREEN_OFF ? ST_CLOCK : ST_SCREEN_OFF);
+  }
+  if (reqBoot) {                     // BOOT breve: sblocca / blocca (nel menu e in rete: indietro)
     reqBoot = false;
-    if (!netActive()) setScreen(!screenOn);
-    else if (!screenOn) setScreen(true);
-    else netUiBoot();
+    if (netActive()) netUiBoot();
+    else if (uiState == ST_UNLOCKED && menuOpen) { menuOpen = false; ringsDirty = true; uiDirty = true; lastInput = millis(); }
+    else setState(uiState == ST_UNLOCKED ? ST_CLOCK : ST_UNLOCKED);
   }
   if (reqBootLong) { reqBootLong = false; if (netActive()) leaveNet(); else enterNet(); }
+
+  // Ora: dopo una sincronizzazione NTP (modalita' rete) si aggiorna l'RTC
+  if (netTakeNtpSync()) {
+    bool ok = rtcFromSystem();
+    logNote(ok ? "ora sincronizzata (NTP -> RTC)" : "NTP ok, scrittura RTC non riuscita");
+    uiDirty = true;
+  }
 
   // Modalita' rete: schermate touch, collegamento, aggiornamenti; si spegne da sola se inattiva
   if (netActive()) {
     netThisMinute = true;
-    if (screenOn && touchOk && millis() - lastTouchPoll >= 15) {
+    if (uiState != ST_SCREEN_OFF && touchOk && millis() - lastTouchPoll >= 15) {
       lastTouchPoll = millis();
       netUiTouch(touchPoll());
     }
     if (netActive()) netLoop();
     if (!netActive()) afterNet();
-    else if (screenOn && netUiNeedsRedraw()) netUiDraw();
+    else if (uiState != ST_SCREEN_OFF && netUiNeedsRedraw()) netUiDraw();
+  } else if (uiState == ST_UNLOCKED) {
+    // touch solo da sbloccato; blocco automatico dopo lockSec senza tocchi
+    if (touchOk && millis() - lastTouchPoll >= 20) {
+      lastTouchPoll = millis();
+      handleTouch(touchPoll());
+    }
+    if (lockSec > 0 && !touchDown() && millis() - lastInput > (uint32_t)lockSec * 1000) setState(ST_CLOCK);
   }
 
   // Risultato della scansione Wi-Fi (solo fuori dalla modalita' rete)
@@ -532,20 +691,32 @@ void loop() {
     int slot = lastMinute % SEGMENTS;
     ringDb[slot] = leq;
     ringWifi[slot] = wifi;
-    ringBatt[slot] = battPct;
-    logMinute(lastMinute, leq, peak, wifi);
+    ringBatt[slot] = battPct >= 0 ? (battPct | (charging ? RING_CHARGING : 0)) : -1;
+    logMinute(lastMinute, leq, peak, wifi, screenCode());
     Serial.printf("min %lu batt %d%% %dmV dB %.1f picco %.1f wifi %d\n", (unsigned long)lastMinute, battPct, battMv, leq, peak, wifi);
 
     lastMinute = minute;
     ringsDirty = true;
     netThisMinute = netActive();
     if (!wifiScanning && !netActive()) { WiFi.scanNetworks(true); wifiScanning = true; }
+
+    // batteria quasi scarica: spegnimento in qualunque stato (due letture di fila, senza USB)
+    static int lowCount = 0;
+    if (battPct >= 0 && battPct < LOW_BATT_PCT && !vbus && !charging && !otaBusy()) lowCount++;
+    else lowCount = 0;
+    if (lowCount >= 2) powerOff("BATTERIA SCARICA");
   }
 
-  // Ridisegno una volta al secondo, solo a schermo acceso (la modalita' rete si ridisegna da se')
-  if (screenOn && !netActive() && millis() - lastDraw > 1000) {
-    lastDraw = millis();
-    drawScreen();
+  // Ridisegno (la modalita' rete si ridisegna da se'):
+  //   orologio bloccato: una volta al minuto; sbloccato: ogni secondo; schermo spento: mai
+  if (!netActive() && uiState != ST_SCREEN_OFF) {
+    uint32_t clockKey = clockValid() ? (uint32_t)(time(nullptr) / 60) : millis() / 60000;
+    bool due = uiState == ST_CLOCK ? clockKey != lastClockKey : (!menuOpen && millis() - lastDraw > 1000);
+    if (uiDirty || due) {
+      lastDraw = millis();
+      lastClockKey = clockKey;
+      drawScreen();
+    }
   }
-  delay(netActive() ? 2 : 10);
+  delay(netActive() || uiState == ST_UNLOCKED ? 2 : 10);
 }

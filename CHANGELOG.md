@@ -2,6 +2,21 @@
 
 ## Next
 
+## 0.6 — Power states, buttons and real time
+
+- Screen states: screen off (records only), clock (locked: time, date and battery at low
+  brightness, redrawn once a minute with a small pixel shift, touch ignored), unlocked (details,
+  tap for the menu, back to the clock after 30 s without touches), off.
+- Buttons: PWR short = screen off <-> clock, PWR long = power off, BOOT short = unlock / lock
+  (back in the menu and in network mode), BOOT held 2 s = network mode.
+- Menu (unlocked): network and updates, auto-lock (15 / 30 / 60 s / never, default 30 s), clock
+  brightness; saved in NVS.
+- Real time: RTC PCF85063 (UTC, ported from AmuletOS) read at boot, Europe/Rome time zone with
+  DST; NTP in network mode writes the RTC. SNTP stops when leaving network mode.
+- Automatic power-off below 10% battery without USB (two readings in a row).
+- Battery colours: blue while charging, green gradient 100-40%, yellow 40-20%, red below 20%.
+- CSV column `schermo`: 0 off, 1 clock, 2 unlocked / network mode.
+
 ## 0.5 — Wi-Fi setup on the device
 
 - Network mode is now entirely on the touch screen: status screen, list of visible networks

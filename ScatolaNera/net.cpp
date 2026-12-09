@@ -11,6 +11,8 @@
 #include <NetworkClientSecure.h>
 #include <Update.h>
 #include <time.h>
+#include "esp_sntp.h"
+#include "rtc.h"
 #include "ca_roots.h"
 
 #define URL_VERSION "https://github.com/" OTA_REPO "/releases/latest/download/version.json"
@@ -33,6 +35,7 @@ static volatile bool busy = false;
 static char latest[24], errMsg[64], latestMd5[33];
 static int latestSize = 0;
 static bool scanning = false;
+static volatile bool ntpSynced = false;
 
 // ---------------- utilita' ----------------
 int versionCompare(const char *a, const char *b) {
@@ -247,6 +250,12 @@ void netSetWifi(const char *ssid, const char *pass) {
 
 void netActivity() { lastActivity = millis(); }
 
+bool netTakeNtpSync() {
+  if (!ntpSynced) return false;
+  ntpSynced = false;
+  return true;
+}
+
 // ---------------- Ciclo di vita ----------------
 void netBegin(const char *fwVersion, void (*beforeRestart)()) {
   fwVer = fwVersion;
@@ -261,7 +270,8 @@ void netStart() {
   WiFi.scanDelete();
   scanning = false;
   WiFi.mode(WIFI_STA);
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  sntp_set_time_sync_notification_cb([](struct timeval *) { ntpSynced = true; });
+  configTzTime(TZ_ROME, "pool.ntp.org", "time.google.com");
   active = true;
   lastActivity = millis();
   if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
@@ -275,6 +285,7 @@ void netStop() {
   WiFi.scanDelete();
   scanning = false;
   WiFi.disconnect(false);
+  esp_sntp_stop();               // niente richieste NTP fuori dalla modalita' rete
   sta = LINK_NONE;
   active = false;
   Serial.println("[rete] spenta");
