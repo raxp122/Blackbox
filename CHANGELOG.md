@@ -2,7 +2,25 @@
 
 ## Next
 
-- Version 0.7 (second part, power saving; every gain still to be measured overnight):
+- Version 0.8: new direction (sound recognition next, see ROADMAP), Wi-Fi only in the settings.
+- BOOT held 2 s opens the settings (network and updates, time and date, auto-lock, clock
+  brightness); leaving network mode goes back to them. A tap on the unlocked screen no longer
+  opens a menu (it is kept for the sounds screen).
+- Up to 5 saved networks (NVS `n0..n4` / `p0..p4`, the single v0.7 network is migrated): a short
+  scan picks the strongest visible saved network, then the others in order (hidden networks);
+  no password asked again. "Salvate" lists them: tap to connect, "X" to forget. A network that
+  connects moves to the top; past 5 the least recent is dropped.
+- Wi-Fi off (`WIFI_OFF`) outside network mode and the daily NTP sync: no more scans and no Wi-Fi
+  ring. The automatic NTP uses the saved networks and turns the radio off afterwards (at most
+  90 s). Technical log column `reti_wifi` is now 0 = radio off, -1 = radio on.
+- Locked clock without rings: only time (no seconds), date and battery, redrawn once a minute.
+- Rings only while unlocked: outer = dB, inner = battery.
+- Daily file columns: `ora,db_medio,db_picco,batt_pct,in_carica,min_schermo,min_radio,minuti`;
+  a file written by v0.7 gets the new header line before the new rows.
+
+## 0.7 — Days and power saving
+
+- Power saving (every gain still to be measured overnight):
   - the LC76G GPS (-G board, unused) is held in reset through TCA9554 P7, as in AmuletOS;
   - ES7210 channels 3-4 are powered down (only 2 microphones); at boot the level is compared
     before and after, and if it collapses the channels are switched back on;

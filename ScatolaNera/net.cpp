@@ -17,14 +17,18 @@
 
 #define URL_VERSION "https://github.com/" OTA_REPO "/releases/latest/download/version.json"
 #define URL_APP     "https://github.com/" OTA_REPO "/releases/latest/download/blackbox-app.bin"
-#define STA_TIMEOUT_MS 20000
+#define STA_TRY_MS     15000           // tempo per ogni rete salvata
+#define LINK_SCAN_MS   8000            // scansione per scegliere tra le reti salvate
+#define MAX_SAVED      5
 
 static const char *fwVer = "";
 static void (*onRestart)() = nullptr;
 
 static bool active = false;
 static Preferences prefs;
-static String savedSsid, savedPass;
+static String sSsid[MAX_SAVED], sPass[MAX_SAVED];   // 0 = usata per ultima
+static int nSaved = 0;
+static int curIdx = -1;                  // rete che si sta provando o in uso
 static volatile NetSta sta = LINK_NONE;
 static uint32_t staStart = 0, lastActivity = 0;
 static bool checkedThisLink = false;
@@ -39,7 +43,9 @@ static volatile bool ntpSynced = false;
 static volatile bool syncGot = false;      // NTP arrivato durante la sincronizzazione automatica
 static bool syncing = false, syncSntp = false;
 static uint32_t syncStart = 0;
-#define SYNC_TIMEOUT_MS 40000
+#define SYNC_TIMEOUT_MS 90000          // tutto compreso: scansione, reti salvate, NTP
+#define SYNC_NTP_MS     20000          // attesa dell'ora a collegamento fatto
+static uint32_t syncLinked = 0;
 
 // ---------------- utilita' ----------------
 int versionCompare(const char *a, const char *b) {
@@ -78,10 +84,12 @@ static void fail(const char *msg) {
 }
 
 NetSta netSta() { return sta; }
-const char *netStaSsid() { return savedSsid.c_str(); }
+const char *netStaSsid() { return curIdx >= 0 ? sSsid[curIdx].c_str() : ""; }
 String netStaIp() { return WiFi.localIP().toString(); }
 bool netActive() { return active; }
-bool netHasSaved() { return savedSsid.length() > 0; }
+bool netHasSaved() { return nSaved > 0; }
+int netSavedCount() { return nSaved; }
+const char *netSavedSsid(int i) { return i >= 0 && i < nSaved ? sSsid[i].c_str() : ""; }
 OtaState otaState() { return ota; }
 int otaProgress() { return otaPct; }
 const char *otaLatest() { return latest; }
@@ -196,17 +204,167 @@ void otaCheck() { runJob(JOB_CHECK); }
 void otaInstall() { if (ota == OTA_AVAILABLE) runJob(JOB_INSTALL); }
 
 // ---------------- Wi-Fi ----------------
-static void connectSta() {
-  if (!savedSsid.length()) { sta = LINK_NONE; return; }
-  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+// Collegamento: una scansione breve, poi le reti salvate visibili dalla piu' forte, poi le
+// altre salvate (potrebbero essere nascoste); STA_TRY_MS per ciascuna.
+static int order[MAX_SAVED], nOrder = 0, tryPos = 0;
+static int savedPut(const char *ssid, const char *pass);
+static bool linkScan = false, scanWanted = false;
+
+static void tryCandidate() {
+  curIdx = order[tryPos];
+  WiFi.disconnect(false);
+  WiFi.begin(sSsid[curIdx].c_str(), sPass[curIdx].c_str());
+  staStart = millis();
+  Serial.printf("[rete] provo %s\n", sSsid[curIdx].c_str());
+}
+
+static void linkStart(int only) {          // only >= 0: solo quella rete, subito
+  checkedThisLink = false;
+  curIdx = -1;
+  if (!nSaved) { sta = LINK_NONE; return; }
   sta = LINK_CONNECTING;
   staStart = millis();
-  checkedThisLink = false;
+  if (only >= 0) {
+    order[0] = only;
+    nOrder = 1;
+    tryPos = 0;
+    linkScan = false;
+    tryCandidate();
+    return;
+  }
+  WiFi.scanDelete();
+  scanning = false;
+  linkScan = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
+  if (!linkScan) {                         // senza scansione: tutte in ordine
+    for (nOrder = 0; nOrder < nSaved; nOrder++) order[nOrder] = nOrder;
+    tryPos = 0;
+    tryCandidate();
+  }
+}
+
+static void linkLoop() {
+  if (sta == LINK_CONNECTED) {
+    // il driver riprova da solo; se la rete non torna entro STA_TRY_MS: collegamento non riuscito
+    if (WiFi.status() != WL_CONNECTED) { sta = LINK_CONNECTING; staStart = millis(); order[0] = curIdx; nOrder = 1; tryPos = 0; }
+    return;
+  }
+  if (sta != LINK_CONNECTING) return;
+  if (linkScan) {
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING && millis() - staStart < LINK_SCAN_MS) return;
+    int best[MAX_SAVED];
+    for (int i = 0; i < nSaved; i++) best[i] = -1000;
+    for (int k = 0; k < n; k++) {
+      String s = WiFi.SSID(k);
+      for (int i = 0; i < nSaved; i++)
+        if (s == sSsid[i] && WiFi.RSSI(k) > best[i]) best[i] = WiFi.RSSI(k);
+    }
+    WiFi.scanDelete();
+    linkScan = false;
+    nOrder = 0;
+    for (int i = 0; i < nSaved; i++) order[nOrder++] = i;
+    for (int i = 1; i < nOrder; i++)       // visibili prima, dalla piu' forte
+      for (int j = i; j > 0 && best[order[j]] > best[order[j - 1]]; j--) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
+    tryPos = 0;
+    tryCandidate();
+    if (scanWanted) { scanWanted = false; scanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING; }
+    return;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    sta = LINK_CONNECTED;
+    // la rete che funziona diventa la prima dell'elenco
+    if (curIdx > 0) { String a = sSsid[curIdx], b = sPass[curIdx]; curIdx = savedPut(a.c_str(), b.c_str()); }
+    Serial.printf("[rete] collegata a %s, IP %s\n", sSsid[curIdx].c_str(), netStaIp().c_str());
+    return;
+  }
+  if (millis() - staStart > STA_TRY_MS) {
+    if (++tryPos < nOrder) tryCandidate();
+    else { sta = LINK_FAILED; WiFi.disconnect(false); }
+  }
+}
+
+// ---------------- Reti salvate (NVS: n0..n4 / p0..p4) ----------------
+static void savedStore() {
+  char k[4];
+  for (int i = 0; i < MAX_SAVED; i++) {
+    snprintf(k, sizeof(k), "n%d", i);
+    if (i < nSaved) prefs.putString(k, sSsid[i]); else prefs.remove(k);
+    snprintf(k, sizeof(k), "p%d", i);
+    if (i < nSaved) prefs.putString(k, sPass[i]); else prefs.remove(k);
+  }
+}
+
+static void savedLoad() {
+  char k[4];
+  nSaved = 0;
+  for (int i = 0; i < MAX_SAVED; i++) {
+    snprintf(k, sizeof(k), "n%d", i);
+    String s = prefs.getString(k, "");
+    if (!s.length()) break;
+    sSsid[nSaved] = s;
+    snprintf(k, sizeof(k), "p%d", i);
+    sPass[nSaved] = prefs.getString(k, "");
+    nSaved++;
+  }
+  // dalla v0.7: una sola rete in "ssid" / "pass"
+  String old = prefs.getString("ssid", "");
+  if (!nSaved && old.length()) {
+    sSsid[0] = old;
+    sPass[0] = prefs.getString("pass", "");
+    nSaved = 1;
+    savedStore();
+    prefs.remove("ssid");
+    prefs.remove("pass");
+  }
+}
+
+static int savedFind(const char *ssid) {
+  for (int i = 0; i < nSaved; i++) if (sSsid[i] == ssid) return i;
+  return -1;
+}
+
+// porta (o aggiunge) la rete in cima all'elenco; oltre MAX_SAVED si perde la meno recente
+static int savedPut(const char *ssid, const char *pass) {
+  int i = savedFind(ssid);
+  if (i < 0) i = nSaved < MAX_SAVED ? nSaved++ : MAX_SAVED - 1;
+  for (; i > 0; i--) { sSsid[i] = sSsid[i - 1]; sPass[i] = sPass[i - 1]; }
+  sSsid[0] = ssid;
+  sPass[0] = pass;
+  savedStore();
+  return 0;
+}
+
+bool netIsSaved(const char *ssid) { return savedFind(ssid) >= 0; }
+const char *netSavedPass(const char *ssid) { int i = savedFind(ssid); return i >= 0 ? sPass[i].c_str() : ""; }
+
+void netForget(int i) {
+  if (i < 0 || i >= nSaved) return;
+  bool inUse = i == curIdx;
+  for (; i + 1 < nSaved; i++) { sSsid[i] = sSsid[i + 1]; sPass[i] = sPass[i + 1]; }
+  nSaved--;
+  savedStore();
+  if (inUse && active) { WiFi.disconnect(false); curIdx = -1; sta = LINK_NONE; }
+}
+
+static void connectNew(int idx) {
+  if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
+  errMsg[0] = 0;
+  linkStart(idx);
+  lastActivity = millis();
+}
+
+void netSetWifi(const char *ssid, const char *pass) { connectNew(savedPut(ssid, pass)); }
+
+void netConnectSaved(int i) {
+  if (i < 0 || i >= nSaved) return;
+  String s = sSsid[i], p = sPass[i];
+  connectNew(savedPut(s.c_str(), p.c_str()));
 }
 
 // ---------------- Reti visibili (per la lista sullo schermo) ----------------
 void netScanStart() {
   if (scanning) return;
+  if (linkScan) { scanWanted = true; scanning = true; return; }   // dopo quella del collegamento
   WiFi.scanDelete();
   scanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
 }
@@ -214,6 +372,7 @@ void netScanStart() {
 bool netScanBusy() { return scanning; }
 
 int netScanResults(NetAp *out, int max) {
+  if (linkScan || scanWanted) return -1;
   int n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) return -1;
   scanning = false;
@@ -238,20 +397,6 @@ int netScanResults(NetAp *out, int max) {
   return k;
 }
 
-const char *netSavedPass(const char *ssid) { return savedSsid == ssid ? savedPass.c_str() : ""; }
-
-void netSetWifi(const char *ssid, const char *pass) {
-  savedSsid = ssid;
-  savedPass = pass;
-  prefs.putString("ssid", savedSsid);
-  prefs.putString("pass", savedPass);
-  WiFi.disconnect(false);
-  if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
-  errMsg[0] = 0;
-  connectSta();
-  lastActivity = millis();
-}
-
 void netActivity() { lastActivity = millis(); }
 
 bool netTakeNtpSync() {
@@ -262,19 +407,28 @@ bool netTakeNtpSync() {
 
 static void onNtp(struct timeval *) { ntpSynced = true; syncGot = true; }
 
-// ---------------- NTP automatico ----------------
-// Una sincronizzazione breve in background: si collega alla rete salvata, chiede l'ora e si
-// scollega (al massimo SYNC_TIMEOUT_MS). Niente aggiornamenti, niente schermate.
-bool netSyncStart() {
-  if (active || syncing || !savedSsid.length()) return false;
+// radio spenta del tutto: fuori dalle impostazioni il Wi-Fi non serve
+static void radioOff() {
   WiFi.scanDelete();
-  scanning = false;
+  scanning = linkScan = scanWanted = false;
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  sta = LINK_NONE;
+  curIdx = -1;
+}
+
+// ---------------- NTP automatico ----------------
+// Collegamento breve in background alle reti salvate, ora via NTP, poi radio spenta
+// (al massimo SYNC_TIMEOUT_MS). Niente aggiornamenti, niente schermate.
+bool netSyncStart() {
+  if (active || syncing || !nSaved) return false;
   WiFi.mode(WIFI_STA);
-  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
   syncing = true;
   syncSntp = false;
   syncGot = false;
+  syncLinked = 0;
   syncStart = millis();
+  linkStart(-1);
   Serial.println("[ntp] sincronizzazione automatica");
   return true;
 }
@@ -283,16 +437,20 @@ bool netSyncBusy() { return syncing; }
 
 int netSyncLoop() {
   if (!syncing) return 0;
-  if (!syncSntp && WiFi.status() == WL_CONNECTED) {
+  linkLoop();
+  if (sta == LINK_CONNECTED && !syncSntp) {
     // l'SNTP parte a collegamento fatto: la prima richiesta non va persa
     sntp_set_time_sync_notification_cb(onNtp);
     configTzTime(TZ_ROME, "pool.ntp.org", "time.google.com");
     syncSntp = true;
+    syncLinked = millis();
   }
   bool got = syncGot;
-  if (!got && millis() - syncStart < SYNC_TIMEOUT_MS) return 0;
+  bool over = sta == LINK_FAILED || sta == LINK_NONE || millis() - syncStart > SYNC_TIMEOUT_MS ||
+              (syncLinked && millis() - syncLinked > SYNC_NTP_MS);
+  if (!got && !over) return 0;
   if (syncSntp) esp_sntp_stop();
-  WiFi.disconnect(false);
+  radioOff();
   syncing = false;
   Serial.printf("[ntp] %s\n", got ? "ok" : "non riuscita");
   return got ? 1 : -1;
@@ -303,15 +461,12 @@ void netBegin(const char *fwVersion, void (*beforeRestart)()) {
   fwVer = fwVersion;
   onRestart = beforeRestart;
   prefs.begin("scatola", false);
-  savedSsid = prefs.getString("ssid", "");
-  savedPass = prefs.getString("pass", "");
+  savedLoad();
 }
 
 void netStart() {
   if (active) return;
-  if (syncing) { if (syncSntp) esp_sntp_stop(); syncing = false; }   // la modalita' rete fa anche l'NTP
-  WiFi.scanDelete();
-  scanning = false;
+  if (syncing) { if (syncSntp) esp_sntp_stop(); syncing = false; }   // le impostazioni fanno anche l'NTP
   WiFi.mode(WIFI_STA);
   sntp_set_time_sync_notification_cb(onNtp);
   configTzTime(TZ_ROME, "pool.ntp.org", "time.google.com");
@@ -319,42 +474,26 @@ void netStart() {
   lastActivity = millis();
   if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
   errMsg[0] = 0;
-  connectSta();
+  linkStart(-1);
   Serial.println("[rete] modalita' rete attiva");
 }
 
 void netStop() {
   if (!active || busy) return;
-  WiFi.scanDelete();
-  scanning = false;
-  WiFi.disconnect(false);
   esp_sntp_stop();               // niente richieste NTP fuori dalla modalita' rete
-  sta = LINK_NONE;
+  radioOff();
   active = false;
   Serial.println("[rete] spenta");
 }
 
 void netLoop() {
   if (!active) return;
-  wl_status_t st = WiFi.status();
-  if (sta == LINK_CONNECTING) {
-    if (st == WL_CONNECTED) {
-      sta = LINK_CONNECTED;
-      Serial.printf("[rete] collegata a %s, IP %s\n", savedSsid.c_str(), netStaIp().c_str());
-    } else if (millis() - staStart > STA_TIMEOUT_MS) {
-      sta = LINK_FAILED;
-      WiFi.disconnect(false);    // smette di riprovare
-    }
-  } else if (sta == LINK_CONNECTED && st != WL_CONNECTED) {
-    sta = LINK_CONNECTING;       // il driver riprova da solo
-    staStart = millis();
-  }
+  linkLoop();
   // appena collegata, una verifica automatica degli aggiornamenti
   if (sta == LINK_CONNECTED && !checkedThisLink && !busy) {
     checkedThisLink = true;
     if (ota == OTA_IDLE || ota == OTA_ERROR) otaCheck();
   }
-
   if (busy) lastActivity = millis();
   if (millis() - lastActivity > NET_IDLE_MS) netStop();
 }
