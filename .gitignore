@@ -1,0 +1,5 @@
+build/
+ScatolaNera/build_info.h
+site/
+ws/
+*.merged.bin

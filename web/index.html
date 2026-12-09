@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scatola Nera · installazione</title>
+<style>
+:root{--bg:#0b0b0d;--card:#16161a;--line:#2a2a31;--text:#ece9e2;--dim:#8f8b82;--acc:#ffb547;--wifi:#9d8cff;--ok:#5dd39e;--bad:#ff6b59}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
+.wrap{max-width:640px;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+h1{font-size:2rem;margin:0;display:flex;gap:.7rem;align-items:center;font-weight:600}
+h1 i{width:36px;height:36px;border-radius:50%;border:3px solid var(--acc);box-shadow:0 0 0 4px var(--bg),0 0 0 7px var(--wifi);display:inline-block}
+.ver{display:inline-block;margin:.8rem 0 1.2rem;padding:.25rem .8rem;border:1px solid var(--line);border-radius:999px;color:var(--dim);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:1.2rem 1.4rem;margin:1rem 0}
+.card h2{font-size:1.1rem;margin:0 0 .4rem}
+p,li{color:#d8d3c8}
+.note{color:var(--dim);font-size:.9rem}
+button{font:600 1rem system-ui;padding:.85rem 1.3rem;border-radius:14px;border:0;background:var(--acc);color:#1b1305;cursor:pointer}
+.bad{color:var(--bad);font-weight:600}
+a{color:var(--acc)}
+code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0 .3rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><i></i>Scatola Nera</h1>
+  <span class="ver">Firmware __VERSION__ · Waveshare ESP32-S3-Touch-AMOLED-1.75</span>
+  <p>La "scatola nera della giornata": registra cosa succede intorno (livelli sonori, reti Wi-Fi,
+    batteria), mai cosa viene detto. Questa pagina installa il firmware via USB la prima volta;
+    poi la scheda si aggiorna da sola via Wi-Fi.</p>
+
+  <div class="card">
+    <h2>1 · Installa</h2>
+    <p>Usa <b>Chrome</b> o <b>Edge</b> da computer. Collega la scheda con un cavo USB dati, premi il
+      pulsante e scegli la porta seriale della scheda ("USB JTAG/serial debug unit").</p>
+    <esp-web-install-button manifest="manifest.json?v=__VERSION__">
+      <button slot="activate">Collega e installa</button>
+      <span slot="unsupported" class="bad">Questo browser non parla con l'USB: usa Chrome o Edge da computer.</span>
+      <span slot="not-allowed" class="bad">Questa pagina richiede HTTPS.</span>
+    </esp-web-install-button>
+    <p class="note">Aggiorni una Scatola Nera gia' installata? Lascia <b>Erase device</b> deselezionato:
+      la rete Wi-Fi salvata resta. Il log sulla microSD non viene mai toccato.</p>
+    <p class="note">La scheda non si vede? Prova un altro cavo (molti caricano soltanto). Altrimenti tieni
+      premuto <b>BOOT</b> mentre colleghi il cavo, poi rilascialo.</p>
+    <p class="note"><b>Dopo l'installazione lo schermo resta nero:</b> tieni premuto <b>PWR</b> per circa
+      8 secondi (spegnimento hardware dell'AXP2101), poi premilo di nuovo.</p>
+  </div>
+
+  <div class="card">
+    <h2>2 · Wi-Fi e aggiornamenti</h2>
+    <ol>
+      <li>Sulla scheda tieni premuto <b>BOOT</b> per 2 secondi: compare la schermata
+        <i>Rete e aggiornamenti</i> con nome e password dell'hotspot.</li>
+      <li>Collega il telefono a quell'hotspot: la pagina si apre da sola (altrimenti
+        <code>http://192.168.4.1</code>).</li>
+      <li>Scegli la rete di casa e scrivi la password. Appena collegata, la scheda controlla le
+        release su GitHub.</li>
+      <li>Se c'e' una versione nuova, premi <b>BOOT</b> (o <i>Installa</i> sulla pagina): scarica,
+        verifica e si riavvia.</li>
+      <li>Per uscire premi <b>PWR</b>; dopo 10 minuti senza nessuno collegato esce da sola.</li>
+    </ol>
+    <p class="note">La scheda si collega alla rete di casa solo in questa modalita': il resto del tempo
+      la radio fa solo una scansione al minuto per contare le reti.</p>
+  </div>
+
+  <div class="card">
+    <h2>Tasti</h2>
+    <ul>
+      <li><b>PWR</b> breve: schermo acceso/spento · lungo (2 s): spegnimento.</li>
+      <li><b>BOOT</b> breve: schermo acceso/spento · lungo (2 s): rete e aggiornamenti.</li>
+    </ul>
+  </div>
+  <p class="note"><a href="https://github.com/raxp122/Blackbox">Codice sorgente e release su GitHub</a>
+    · file per esptool: <a href="blackbox.bin">blackbox.bin</a> (a <code>0x0</code>)</p>
+</div>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js"></script>
+</body>
+</html>
