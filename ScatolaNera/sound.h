@@ -35,6 +35,8 @@ struct SoundEvent {
 bool soundBegin();                   // all'avvio: modello dalla flash, TFLite Micro, task
 ModelState soundModelState();
 const char *soundModelText();        // stato in breve per lo schermo
+const char *soundModelDetail();      // ultimo messaggio di TFLite Micro (vuoto se tutto bene)
+uint32_t soundErrors();              // Invoke() non riusciti dall'avvio
 
 // dal task audio, per ogni blocco: campioni stereo (L, R alternati) e livello in dB
 void soundFeed(const int16_t *stereo, int frames, float db);

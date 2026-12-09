@@ -2,6 +2,13 @@
 
 ## Next
 
+- Sound model: "errore TFLite Micro" now says why. TFLite Micro messages (normally on the IDF
+  console, invisible over the USB CDC) are captured while the interpreter is prepared and while
+  it runs, and shown on the boot checklist (for 6 s), on the "Suoni di oggi" screen and on the
+  serial port, with the failing step (schema, interpreter, AllocateTensors, tensors, Invoke).
+- Tensor arena raised from 384 KB to 1 MB (PSRAM): ~250 KB are enough on a PC, the rest leaves
+  room for the ESP-NN scratch buffers.
+- CI: a step prints how the core's precompiled TFLite Micro was built (defines, ESP-NN).
 - Version 0.9: sound recognition on the board.
   - Model: YAMNet (Apache 2.0) without its audio front-end, int8 for TFLite Micro (the one
     bundled with Arduino-ESP32 3.3.10, with ESP-NN). The last layer (1024 -> 521) runs in C with

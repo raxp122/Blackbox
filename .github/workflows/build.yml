@@ -97,6 +97,23 @@ jobs:
           arduino-cli core update-index --additional-urls "$CORE_INDEX"
           arduino-cli core install "esp32:esp32@$CORE_VERSION" --additional-urls "$CORE_INDEX"
 
+      - name: TFLite Micro in the core
+        # how the precompiled esp-tflite-micro was built: the sketch must use the same
+        # TF_LITE_STATIC_MEMORY setting (it changes the layout of TfLiteTensor)
+        run: |
+          d="$(arduino-cli config get directories.data)/packages/esp32"
+          lib=$(find "$d" -path '*esp32s3*' -name 'lib*tflite*micro*.a' | head -1)
+          echo "lib: $lib"
+          test -n "$lib" || exit 0
+          root="${lib%/lib/*}"
+          echo "root: $root"; ls "$root" "$root/flags" || true
+          echo "--- TF_LITE in flags:"; grep -o -- '-DTF_LITE[A-Z_]*\|-DESP_NN[A-Z_]*' "$root"/flags/* | sort -u || true
+          echo "--- dependencies:"; find "$d" -path '*esp32s3*' -name 'dependencies.lock' -exec grep -A3 'tflite\|esp-nn' {} + | head -20 || true
+          echo "--- ESP-NN symbols in the lib: $(nm -C "$lib" 2>/dev/null | grep -c esp_nn || true)"
+          nmlib=$(find "$d" -path '*esp32s3*' -name 'lib*esp-nn*.a' | head -1); echo "esp-nn lib: $nmlib"
+          echo "--- TfLiteTensor in the headers:"; f=$(find "$root" -path '*tensorflow/lite/core/c/common.h' | head -1); echo "$f"
+          echo "--- schema version:"; grep -rh "define TFLITE_SCHEMA_VERSION" "$root" | head -2 || true
+
       - name: Waveshare libraries
         run: |
           git clone --depth 1 --filter=blob:none --sparse "$WAVESHARE_REPO" ws
