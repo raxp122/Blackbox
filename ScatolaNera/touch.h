@@ -14,3 +14,4 @@ bool touchBegin();                 // reset del controller e verifica che rispon
 bool touchSleep();                 // controller in sleep fino al prossimo touchBegin()
 TouchEvent touchPoll();            // da chiamare ogni ~15 ms mentre il touch serve
 bool touchDown();                  // dito appoggiato adesso
+bool touchPos(int *x, int *y, int *sx, int *sy);   // dito appoggiato: punto attuale e di partenza

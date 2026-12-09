@@ -87,6 +87,11 @@ bool touchSleep() {
 }
 
 bool touchDown() { return down; }
+bool touchPos(int *x, int *y, int *px, int *py) {
+  if (!down) return false;
+  *x = lx; *y = ly; *px = sx; *py = sy;
+  return true;
+}
 
 TouchEvent touchPoll() {
   TouchEvent e = {TE_NONE, 0, 0};

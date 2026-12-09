@@ -104,6 +104,8 @@ extern "C" bool verifyRollbackLater() { return true; }
 
 // ---------------- Stato ----------------
 static float ringDb[SEGMENTS];
+static bool ringsDirty = true;     // gli anelli si ridisegnano solo quando cambia il minuto (o arriva un suono)
+static uint8_t ringEv[SEGMENTS];      // suoni riconosciuti in quel minuto (tacche viola sull'anello dB)
 static int16_t ringBatt[SEGMENTS];      // % (bit 0-7) + RING_CHARGING
 #define RING_CHARGING 0x100
 
@@ -326,6 +328,9 @@ static void dayAdd(float leq, float peak, bool radioOn, bool screenOn) {
 // e all'avvio (o a mezzanotte) si rileggono dal file del giorno.
 #define SOUND_DIR "/suoni"
 static uint16_t soundCount[SOUND_MAX_GROUPS];
+static int16_t soundLastMin[SOUND_MAX_GROUPS];    // minuto del giorno dell'ultima volta (-1 = senza ora)
+static uint8_t soundBestPct[SOUND_MAX_GROUPS];    // confidenza migliore di oggi (%)
+static int16_t soundBestCls[SOUND_MAX_GROUPS];    // la classe AudioSet di quella volta
 static long soundDayKey = -1;
 static SoundEvent lastSound;
 static bool haveLastSound = false;
@@ -344,6 +349,13 @@ static void soundPath(char *path, size_t n, time_t t) {
   snprintf(path, n, SOUND_DIR "/%04d-%02d-%02d.csv", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
 }
 
+static void soundNote(int g, int minuteOfDay, float conf, int cls) {
+  soundCount[g]++;
+  if (minuteOfDay >= 0) soundLastMin[g] = minuteOfDay;
+  int pct = (int)(conf * 100 + 0.5f);
+  if (pct > soundBestPct[g]) { soundBestPct[g] = pct > 100 ? 100 : pct; soundBestCls[g] = cls; }
+}
+
 // a ogni cambio di giorno (e all'avvio): conteggi da capo, ripresi dal file di oggi se c'e'
 static void soundCheckDay() {
   if (!clockValid()) return;
@@ -352,6 +364,8 @@ static void soundCheckDay() {
   if (key == soundDayKey) return;
   soundDayKey = key;
   memset(soundCount, 0, sizeof(soundCount));
+  memset(soundBestPct, 0, sizeof(soundBestPct));
+  for (int g = 0; g < SOUND_MAX_GROUPS; g++) { soundLastMin[g] = -1; soundBestCls[g] = -1; }
   if (!sdOk) return;
   char path[40];
   soundPath(path, sizeof(path), now);
@@ -363,7 +377,12 @@ static void soundCheckDay() {
     int a = line.indexOf(','), b = line.indexOf(',', a + 1);
     if (a < 0 || b < 0) continue;
     int g = soundGroupByName(line.substring(a + 1, b).c_str());
-    if (g > 0 && g < SOUND_MAX_GROUPS) soundCount[g]++;
+    if (g <= 0 || g >= SOUND_MAX_GROUPS) continue;
+    // ora,gruppo,"etichetta",confidenza,...
+    int hh, mm, q1 = line.indexOf('"', b), q2 = q1 >= 0 ? line.indexOf('"', q1 + 1) : -1;
+    int cls = q2 > q1 ? soundClassByName(line.substring(q1 + 1, q2).c_str()) : -1;
+    float conf = q2 > 0 ? line.substring(q2 + 2).toFloat() : 0;
+    soundNote(g, sscanf(line.c_str(), "%d:%d", &hh, &mm) == 2 ? hh * 60 + mm : -1, conf, cls);
   }
   f.close();
 }
@@ -376,7 +395,14 @@ static int soundTotalToday() {
 
 static void soundLog(const SoundEvent &e) {
   soundCheckDay();
-  if (e.group < SOUND_MAX_GROUPS && (e.start == 0 || dayKeyOf(e.start, nullptr) == soundDayKey)) soundCount[e.group]++;
+  if (e.group < SOUND_MAX_GROUPS && (e.start == 0 || dayKeyOf(e.start, nullptr) == soundDayKey)) {
+    int mod = -1;
+    if (e.start) { struct tm tm; dayKeyOf(e.start, &tm); mod = tm.tm_hour * 60 + tm.tm_min; }
+    soundNote(e.group, mod, e.score, e.cls);
+  }
+  uint8_t &ev = ringEv[(millis() / 60000) % SEGMENTS];
+  if (ev < 255) ev++;
+  ringsDirty = true;
   lastSound = e;
   haveLastSound = true;
   dlog("[suoni] %s (%s) %.2f, %u s, %.0f dB\n", soundGroupName(e.group), soundClassName(e.cls), e.score, e.durS, e.peakDb);
@@ -455,6 +481,7 @@ static uint16_t battColor(int pct, bool inCharge) {
 
 // Colore di uno spicchio (kind 0 = dB, 1 = Wi-Fi, 2 = batteria)
 static uint16_t segColor(int kind, int i) {
+  if (kind == 0 && ringEv[i]) return C_VIOLET;
   if (kind == 0 && ringDb[i] > -100) return mix565(255, 181, 71, 0.12f + 0.88f * (ringDb[i] - DB_MIN) / (DB_MAX - DB_MIN));
   if (kind == 1 && ringBatt[i] >= 0) return battColor(ringBatt[i] & 0xFF, ringBatt[i] & RING_CHARGING);
   return RGB565(22, 22, 28);
@@ -527,7 +554,6 @@ static void drawRingsAll(uint32_t curMinute) {
   }
 }
 
-static bool ringsDirty = true;     // gli anelli si ridisegnano solo quando cambia il minuto
 static bool uiDirty = true;        // ridisegno richiesto (cambio di stato, tocco)
 
 static void drawRings() {
@@ -593,24 +619,67 @@ static int wrapText(const char *msg, int y, int maxChars, int maxLines, uint16_t
   return lines;
 }
 
-// Sbloccato: i suoni di oggi (i piu' frequenti), l'ultimo sentito e lo stato del modello.
-// Un tocco passa ai dettagli. La ghiera per scorrere tutti i suoni arriva con la v0.10.
-static void drawSounds() {
-  drawRings();
+// Sbloccato: i suoni di oggi. Posizione 0 della ghiera = riassunto (i piu' frequenti, l'ultimo
+// sentito, lo stato del modello); poi una scheda per ogni suono sentito oggi, dal piu' frequente.
+// Si scorre facendo girare il dito lungo il bordo (o con uno swipe su/giu'); un tocco: dettagli.
+static int soundSel = 0;
+
+// gruppi sentiti oggi, dal piu' frequente (a parita': il piu' recente); restituisce quanti sono
+static int soundOrder(int *order) {
+  int n = 0;
+  bool used[SOUND_MAX_GROUPS] = {false};
+  for (;;) {
+    int best = -1;
+    for (int g = 1; g < soundGroupCount() && g < SOUND_MAX_GROUPS; g++) {
+      if (used[g] || !soundCount[g]) continue;
+      if (best < 0 || soundCount[g] > soundCount[best] ||
+          (soundCount[g] == soundCount[best] && soundLastMin[g] > soundLastMin[best])) best = g;
+    }
+    if (best < 0) return n;
+    used[best] = true;
+    if (order) order[n] = best;
+    n++;
+  }
+}
+
+// un pallino per voce lungo il bordo interno degli anelli: dove si e' nella ghiera
+static void drawDialDots(int items, int sel) {
+  if (items < 2) return;
+  for (int i = 0; i < items; i++) {
+    float a = -1.5707963f + i * 6.2831853f / items;
+    int x = 233 + (int)lroundf(cosf(a) * 164), y = 233 + (int)lroundf(sinf(a) * 164);
+    if (i == sel) gfx->fillCircle(x, y, 6, C_AMBER);
+    else gfx->fillCircle(x, y, i == 0 ? 3 : 2, i == 0 ? C_TEXT : C_FAINT);
+  }
+}
+
+static void drawSoundCard(int g, int idx, int n) {
+  char line[64];
+  snprintf(line, sizeof(line), "%d / %d", idx, n);
+  centerText(line, 88, 1, C_DIM);
+  const char *nm = soundGroupName(g);
+  centerText(nm, 112, strlen(nm) <= 14 ? 3 : 2, C_AMBER);
+  snprintf(line, sizeof(line), "%u", (unsigned)soundCount[g]);
+  centerText(line, 150, 7, C_TEXT);
+  centerText(soundCount[g] == 1 ? "volta oggi" : "volte oggi", 214, 2, C_DIM);
+  if (soundLastMin[g] >= 0) {
+    snprintf(line, sizeof(line), "ultima alle %02d:%02d", soundLastMin[g] / 60, soundLastMin[g] % 60);
+    centerText(line, 248, 2, C_VIOLET);
+  }
+  if (soundBestCls[g] >= 0) {
+    snprintf(line, sizeof(line), "es. %s", soundClassName(soundBestCls[g]));
+    wrapText(line, 282, 40, 2, C_TEXT);
+  }
+  snprintf(line, sizeof(line), "sicurezza massima %u%%", (unsigned)soundBestPct[g]);
+  centerText(line, 316, 1, C_DIM);
+  centerText("gira il bordo - tocca: dettagli", 348, 1, C_FAINT);
+}
+
+static void drawSoundSummary(const int *order, int shown) {
   char line[48];
   centerText("SUONI DI OGGI", 92, 2, C_DIM);
-  // i 6 gruppi piu' frequenti (il gruppo 0 = ignorati non si conta)
-  int order[6], shown = 0, total = 0;
-  bool used[SOUND_MAX_GROUPS] = {false};
+  int total = 0;
   for (int g = 1; g < SOUND_MAX_GROUPS; g++) total += soundCount[g];
-  for (; shown < 6; shown++) {
-    int best = -1;
-    for (int g = 1; g < soundGroupCount() && g < SOUND_MAX_GROUPS; g++)
-      if (!used[g] && soundCount[g] && (best < 0 || soundCount[g] > soundCount[best])) best = g;
-    if (best < 0) break;
-    used[best] = true;
-    order[shown] = best;
-  }
   if (!shown) {
     centerText(soundModelState() == MODEL_OK ? "ancora niente" : soundModelText(), 170, 2, C_FAINT);
     if (soundModelState() == MODEL_NONE || soundModelState() == MODEL_OLD || soundModelState() == MODEL_BAD) {
@@ -620,12 +689,11 @@ static void drawSounds() {
       wrapText(soundModelDetail(), 204, 46, 6, C_RED);
     }
   }
-  for (int i = 0; i < shown; i++) {
+  for (int i = 0; i < shown && i < 6; i++) {
     int g = order[i];
     snprintf(line, sizeof(line), "%s  %u", soundGroupName(g), (unsigned)soundCount[g]);
     centerText(line, 126 + i * 28, 2, i == 0 ? C_AMBER : C_TEXT);
   }
-
   if (haveLastSound) {
     char ora[8] = "";
     if (lastSound.start) {
@@ -645,9 +713,20 @@ static void drawSounds() {
   if (soundLastMs()) snprintf(line, sizeof(line), "%d oggi - calcolo %lu ms - %.0f dB", total, (unsigned long)soundLastMs(), (double)dbLive);
   else snprintf(line, sizeof(line), "%d oggi - %.0f dB", total, (double)dbLive);
   centerText(line, 338, 1, C_DIM);
-  centerText("tocca: dettagli", 356, 1, C_FAINT);
+  centerText(shown ? "gira il bordo: i singoli suoni" : "tocca: dettagli", 356, 1, C_FAINT);
+}
+
+static void drawSounds() {
+  drawRings();
+  int order[SOUND_MAX_GROUPS];
+  int n = soundOrder(order);
+  if (soundSel > n) soundSel = 0;
+  if (soundSel == 0) drawSoundSummary(order, n);
+  else drawSoundCard(order[soundSel - 1], soundSel, n);
+  drawDialDots(n + 1, soundSel);
   present();
 }
+
 
 // Sbloccato: i dettagli di sempre; un tocco al centro apre il menu
 static void drawDetails() {
@@ -755,6 +834,7 @@ static bool soundsView = true;     // sbloccato: suoni di oggi (true) o dettagli
 static void setState(UiState st) {
   uiState = st;
   soundsView = true;
+  soundSel = 0;
   menuOpen = false;
   timeOpen = false;
   diagOpen = false;
@@ -995,6 +1075,44 @@ void setup() {
   setState(ST_CLOCK);                // si parte dall'orologio bloccato
 }
 
+// Ghiera: il dito parte vicino al bordo e gira; ogni ~24 gradi si passa alla voce dopo (senso
+// orario) o prima. Al rilascio la rotazione non conta come tocco o gesto.
+#define BEZEL_R    150               // il dito deve partire a piu' di 150 px dal centro
+#define BEZEL_STEP 0.42f             // radianti per voce
+static bool bezelOn = false, bezelMoved = false;
+static float bezelLast = 0, bezelAcc = 0;
+
+static void soundStep(int d) {
+  int n = soundOrder(nullptr) + 1;
+  soundSel = ((soundSel + d) % n + n) % n;
+  uiDirty = true;
+}
+
+static void bezelTrack(TouchEvent &e, bool viewOk) {
+  int x, y, sx, sy;
+  if (touchPos(&x, &y, &sx, &sy)) {
+    if (!viewOk) return;
+    if (!bezelOn) {
+      if (hypotf((float)(sx - 233), (float)(sy - 233)) < BEZEL_R) return;
+      bezelOn = true;
+      bezelMoved = false;
+      bezelAcc = 0;
+      bezelLast = atan2f((float)(sy - 233), (float)(sx - 233));
+    }
+    float a = atan2f((float)(y - 233), (float)(x - 233)), d = a - bezelLast;
+    if (d > 3.1415927f) d -= 6.2831853f;
+    else if (d < -3.1415927f) d += 6.2831853f;
+    bezelLast = a;
+    bezelAcc += d;
+    while (bezelAcc >= BEZEL_STEP) { soundStep(1); bezelAcc -= BEZEL_STEP; bezelMoved = true; }
+    while (bezelAcc <= -BEZEL_STEP) { soundStep(-1); bezelAcc += BEZEL_STEP; bezelMoved = true; }
+    lastInput = millis();
+  } else if (bezelOn) {
+    bezelOn = false;
+    if (bezelMoved) e.type = TE_NONE;
+  }
+}
+
 // Tocchi da sbloccato (fuori dalla modalita' rete): dettagli -> menu -> impostazioni
 static void handleTouch(const TouchEvent &e) {
   if (e.type == TE_NONE) return;
@@ -1016,6 +1134,8 @@ static void handleTouch(const TouchEvent &e) {
     uiDirty = true;
     return;
   }
+  if (!menuOpen && soundsView && e.type == TE_SWIPE_UP) { soundStep(1); return; }
+  if (!menuOpen && soundsView && e.type == TE_SWIPE_DOWN) { soundStep(-1); return; }
   if (e.type != TE_TAP) return;
   if (!menuOpen) { soundsView = !soundsView; uiDirty = true; return; }   // suoni <-> dettagli
   if (menuHit(M_NET, e.x, e.y)) { enterNet(); return; }
@@ -1111,7 +1231,9 @@ void loop() {
     // touch solo da sbloccato; blocco automatico dopo lockSec senza tocchi
     if (touchOk && millis() - lastTouchPoll >= 20) {
       lastTouchPoll = millis();
-      handleTouch(touchPoll());
+      TouchEvent te = touchPoll();
+      bezelTrack(te, !menuOpen && soundsView);
+      handleTouch(te);
     }
     if (lockSec > 0 && !touchDown() && millis() - lastInput > (uint32_t)lockSec * 1000) setState(ST_CLOCK);
   }
@@ -1136,6 +1258,7 @@ void loop() {
     dlog("min %lu batt %d%% %dmV dB %.1f picco %.1f radio %d\n", (unsigned long)lastMinute, battPct, battMv, leq, peak, netThisMinute ? 1 : 0);
 
     lastMinute = minute;
+    ringEv[minute % SEGMENTS] = 0;   // lo spicchio del nuovo minuto: senza suoni (di due ore fa)
     ringsDirty = true;
     soundCheckDay();                 // a mezzanotte i conteggi ripartono
     netThisMinute = netActive() || netSyncBusy();

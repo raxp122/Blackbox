@@ -444,6 +444,11 @@ uint32_t soundWindows() { return nWindows; }
 int soundGroupCount() { return SOUND_GROUPS; }
 const char *soundGroupName(int g) { return g >= 0 && g < SOUND_GROUPS ? GROUP_NAME[g] : "?"; }
 const char *soundClassName(int c) { return c >= 0 && c < SOUND_CLASSES ? CLASS_NAME[c] : "?"; }
+int soundClassByName(const char *name) {
+  for (int c = 0; c < SOUND_CLASSES; c++) if (!strcmp(CLASS_NAME[c], name)) return c;
+  return -1;
+}
+
 int soundGroupByName(const char *name) {
   for (int g = 1; g < SOUND_GROUPS; g++) if (!strcmp(GROUP_NAME[g], name)) return g;
   return -1;
