@@ -58,7 +58,7 @@
 #define BOOT_LONG_MS     2000    // BOOT tenuto = modalita' rete
 
 #define ES7210_ADDR      0x40
-#define BOOT_PIN         0
+#define BTN_BOOT         0
 
 // ---------------- Hardware ----------------
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
@@ -402,7 +402,7 @@ static void buttonTask(void *) {
     else if (shr) reqPwr = true;
 
     // BOOT: breve al rilascio, lungo appena passano BOOT_LONG_MS
-    bool bootNow = digitalRead(BOOT_PIN);          // basso = premuto
+    bool bootNow = digitalRead(BTN_BOOT);          // basso = premuto
     uint32_t now = millis();
     if (!bootNow && bootPrev) { bootDown = now; longSent = false; }
     if (!bootNow && !longSent && now - bootDown >= BOOT_LONG_MS) { longSent = true; reqBootLong = true; }
@@ -470,7 +470,7 @@ void setup() {
     pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
   }
   bootStep("batteria AXP2101", pmuOk);
-  pinMode(BOOT_PIN, INPUT_PULLUP);
+  pinMode(BTN_BOOT, INPUT_PULLUP);
   if (pmuOk) xTaskCreatePinnedToCore(buttonTask, "tasti", 3072, nullptr, 6, nullptr, 1);
 
   // 3. Microfoni: prima i clock I2S (MCLK), poi la configurazione dell'ES7210
