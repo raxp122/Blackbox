@@ -383,7 +383,6 @@ static const char *CLOCK_BRI_NAMES[] = {"bassa", "media", "alta"};
 static Preferences cfg;
 static int lockSec = 30, clockBriIdx = 0;
 
-struct MenuBtn { int cy, w; };
 static const MenuBtn M_NET = {150, 320}, M_LOCK = {216, 320}, M_BRI = {282, 320}, M_BACK = {360, 180};
 static bool menuHit(const MenuBtn &b, int x, int y) { return abs(x - 233) <= b.w / 2 && abs(y - b.cy) <= 27; }
 
@@ -405,7 +404,6 @@ static void drawMenu() {
 // SCHERMO SPENTO: registra i sensori; nessun disegno
 // OROLOGIO (bloccato): luminosita' bassa, ridisegno una volta al minuto, touch ignorato
 // SBLOCCATO: dettagli e menu, touch attivo; torna bloccato dopo lockSec senza tocchi
-enum UiState { ST_SCREEN_OFF, ST_CLOCK, ST_UNLOCKED };
 static UiState uiState = ST_CLOCK;
 static bool menuOpen = false;
 static uint32_t lastInput = 0, lastClockKey = 0;

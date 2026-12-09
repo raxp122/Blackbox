@@ -59,7 +59,7 @@ Notes:
   arduino-cli compile --fqbn "<FQBN>" --libraries <waveshare-repo>/examples/arduino/libraries ScatolaNera --output-dir build
   ```
 - The CI writes `ScatolaNera/build_info.h` (`#define FW_BUILD "<run number>"`, never in git). Without it the version is `<FW_SERIES>.0-dev`.
-- If `ctags` is not available, pass `--build-property runtime.tools.ctags.path=<folder containing an empty ctags script>`. This works because the sketch defines every function before using it, so no automatic prototypes are needed: **keep that rule**.
+- If `ctags` is not available, pass `--build-property runtime.tools.ctags.path=<folder containing an empty ctags script>`. This works because the sketch defines every function before using it, so no automatic prototypes are needed: **keep that rule**. When ctags *is* available (CI), arduino-cli inserts prototypes right after the includes: any type used in a function signature of the `.ino` (enums, structs) must be declared in a header (`ui.h`), not in the sketch.
 
 ## Releases and OTA
 
