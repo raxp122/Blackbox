@@ -1,7 +1,11 @@
 /*
-  Scatola Nera v0.8 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
+  Scatola Nera v0.9 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
   -------------------------------------------------------------------------
   - Microfono (ES7210) sempre attivo: livello in dB ogni ~32 ms, media al minuto
+  - Riconoscimento dei suoni sulla scheda (YAMNet int8, TFLite Micro): parte solo quando il
+    livello sale sopra il fondo, scrive in /suoni/AAAA-MM-GG.csv cosa ha sentito (etichetta,
+    confidenza, durata, picco), mai l'audio. Il modello sta nella partizione "ffat" e si
+    scarica dalle impostazioni (Rete e aggiornamenti) o con l'installer web
   - Wi-Fi spento: si accende solo nelle impostazioni (rete e aggiornamenti) e per l'NTP
     automatico una volta al giorno
   - Risparmio: GPS LC76G tenuto in reset, canali 3-4 dell'ES7210 spenti (i microfoni sono 2)
@@ -22,7 +26,7 @@
   - Touch in sleep fuori dallo stato sbloccato e dalla modalita' rete
 
   Versione: FW_SERIES qui sotto + numero di build della CI (build_info.h, scritto dalla CI,
-  mai in git). Una build locale si chiama "0.8.0-dev".
+  mai in git). Una build locale si chiama "0.9.0-dev".
 
   Build: Arduino-ESP32 core 3.3.10, scheda "ESP32S3 Dev Module",
          Flash 16MB, Partition "16M Flash (3MB APP/9.9MB FATFS)", PSRAM "OPI PSRAM",
@@ -47,9 +51,10 @@
 #include "ui.h"
 #include "rtc.h"
 #include "settime.h"
+#include "sound.h"
 
 // ---------------- Versione ----------------
-#define FW_SERIES        "0.8"
+#define FW_SERIES        "0.9"
 #if __has_include("build_info.h")
 #include "build_info.h"          // #define FW_BUILD "<numero build CI>"
 #endif
@@ -215,6 +220,7 @@ static void audioTask(void *) {
     dbLive = dbLive * 0.85f + db * 0.15f;
     audioBlocks++;
     portEXIT_CRITICAL(&audioMux);
+    soundFeed(buf, frames, db);                          // rivelatore di eventi + buffer di 2 s
   }
 }
 
@@ -308,6 +314,78 @@ static void dayAdd(float leq, float peak, bool radioOn, bool screenOn) {
   daySlot.chg |= charging;
   if (screenOn) daySlot.scrMin++;
   daySlot.n++;
+}
+
+// ---------------- Suoni riconosciuti ----------------
+// /suoni/AAAA-MM-GG.csv: una riga per ogni suono riconosciuto (mai audio):
+//   ora,gruppo,etichetta,confidenza,durata_s,db_picco
+// Senza l'ora vera le righe vanno in /suoni/senza-data.csv. I conteggi del giorno stanno in RAM
+// e all'avvio (o a mezzanotte) si rileggono dal file del giorno.
+#define SOUND_DIR "/suoni"
+static uint16_t soundCount[SOUND_MAX_GROUPS];
+static long soundDayKey = -1;
+static SoundEvent lastSound;
+static bool haveLastSound = false;
+
+static long dayKeyOf(time_t t, struct tm *out) {
+  struct tm tm;
+  localtime_r(&t, &tm);
+  if (out) *out = tm;
+  return (tm.tm_year + 1900) * 1000L + tm.tm_yday;
+}
+
+static void soundPath(char *path, size_t n, time_t t) {
+  if (!t) { snprintf(path, n, SOUND_DIR "/senza-data.csv"); return; }
+  struct tm tm;
+  dayKeyOf(t, &tm);
+  snprintf(path, n, SOUND_DIR "/%04d-%02d-%02d.csv", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+}
+
+// a ogni cambio di giorno (e all'avvio): conteggi da capo, ripresi dal file di oggi se c'e'
+static void soundCheckDay() {
+  if (!clockValid()) return;
+  time_t now = time(nullptr);
+  long key = dayKeyOf(now, nullptr);
+  if (key == soundDayKey) return;
+  soundDayKey = key;
+  memset(soundCount, 0, sizeof(soundCount));
+  if (!sdOk) return;
+  char path[40];
+  soundPath(path, sizeof(path), now);
+  File f = SD_MMC.open(path, FILE_READ);
+  if (!f) return;
+  f.readStringUntil('\n');                   // intestazione
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    int a = line.indexOf(','), b = line.indexOf(',', a + 1);
+    if (a < 0 || b < 0) continue;
+    int g = soundGroupByName(line.substring(a + 1, b).c_str());
+    if (g > 0 && g < SOUND_MAX_GROUPS) soundCount[g]++;
+  }
+  f.close();
+}
+
+static void soundLog(const SoundEvent &e) {
+  soundCheckDay();
+  if (e.group < SOUND_MAX_GROUPS && (e.start == 0 || dayKeyOf(e.start, nullptr) == soundDayKey)) soundCount[e.group]++;
+  lastSound = e;
+  haveLastSound = true;
+  Serial.printf("[suoni] %s (%s) %.2f, %u s, %.0f dB\n", soundGroupName(e.group), soundClassName(e.cls), e.score, e.durS, e.peakDb);
+  if (!sdOk) return;
+  char path[40], ora[12] = "--";
+  soundPath(path, sizeof(path), e.start);
+  if (e.start) {
+    struct tm tm;
+    dayKeyOf(e.start, &tm);
+    snprintf(ora, sizeof(ora), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+  }
+  bool isNew = !SD_MMC.exists(path);
+  File f = SD_MMC.open(path, FILE_APPEND);
+  if (!f) return;
+  if (isNew) f.println("ora,gruppo,etichetta,confidenza,durata_s,db_picco");
+  // le etichette AudioSet possono contenere virgole: tra virgolette
+  f.printf("%s,%s,\"%s\",%.2f,%u,%.0f\n", ora, soundGroupName(e.group), soundClassName(e.cls), e.score, e.durS, e.peakDb);
+  f.close();
 }
 
 // chiamata dal modulo rete subito prima del riavvio dopo un aggiornamento
@@ -486,6 +564,55 @@ static void drawClock() {
   present();
 }
 
+// Sbloccato: i suoni di oggi (i piu' frequenti), l'ultimo sentito e lo stato del modello.
+// Un tocco passa ai dettagli. La ghiera per scorrere tutti i suoni arriva con la v0.10.
+static void drawSounds() {
+  drawRings();
+  char line[48];
+  centerText("SUONI DI OGGI", 92, 2, C_DIM);
+  // i 6 gruppi piu' frequenti (il gruppo 0 = ignorati non si conta)
+  int order[6], shown = 0, total = 0;
+  bool used[SOUND_MAX_GROUPS] = {false};
+  for (int g = 1; g < SOUND_MAX_GROUPS; g++) total += soundCount[g];
+  for (; shown < 6; shown++) {
+    int best = -1;
+    for (int g = 1; g < soundGroupCount() && g < SOUND_MAX_GROUPS; g++)
+      if (!used[g] && soundCount[g] && (best < 0 || soundCount[g] > soundCount[best])) best = g;
+    if (best < 0) break;
+    used[best] = true;
+    order[shown] = best;
+  }
+  if (!shown) {
+    centerText(soundModelState() == MODEL_OK ? "ancora niente" : soundModelText(), 170, 2, C_FAINT);
+    if (soundModelState() == MODEL_NONE || soundModelState() == MODEL_OLD || soundModelState() == MODEL_BAD) {
+      centerText("BOOT 2 s > Rete e aggiornamenti", 204, 1, C_DIM);
+      centerText("> Scarica i suoni", 220, 1, C_DIM);
+    }
+  }
+  for (int i = 0; i < shown; i++) {
+    int g = order[i];
+    snprintf(line, sizeof(line), "%s  %u", soundGroupName(g), (unsigned)soundCount[g]);
+    centerText(line, 126 + i * 28, 2, i == 0 ? C_AMBER : C_TEXT);
+  }
+
+  if (haveLastSound) {
+    char ora[8] = "";
+    if (lastSound.start) {
+      struct tm t;
+      localtime_r(&lastSound.start, &t);
+      snprintf(ora, sizeof(ora), "%02d:%02d ", t.tm_hour, t.tm_min);
+    }
+    snprintf(line, sizeof(line), "ultimo: %s%s %d%%", ora, soundGroupName(lastSound.group), (int)(lastSound.score * 100 + 0.5f));
+    centerText(line, 304, 1, C_VIOLET);
+    centerText(soundClassName(lastSound.cls), 318, 1, C_FAINT);
+  }
+  if (soundLastMs()) snprintf(line, sizeof(line), "%d oggi - calcolo %lu ms - %.0f dB", total, (unsigned long)soundLastMs(), (double)dbLive);
+  else snprintf(line, sizeof(line), "%d oggi - %.0f dB", total, (double)dbLive);
+  centerText(line, 338, 1, C_DIM);
+  centerText("tocca: dettagli", 356, 1, C_FAINT);
+  present();
+}
+
 // Sbloccato: i dettagli di sempre; un tocco al centro apre il menu
 static void drawDetails() {
   drawRings();
@@ -577,15 +704,24 @@ static void touchFor(bool want) {
   touchAwake = want;
 }
 
+// CPU veloce solo mentre si usa (sbloccato o modalita' rete: risposta pronta al touch) o
+// mentre il classificatore calcola (una finestra ogni 2 s durante un suono)
+static void applyCpu() {
+  uint32_t want = uiState == ST_UNLOCKED || netActive() || soundWantFast() ? CPU_MHZ_NET : CPU_MHZ;
+  if (getCpuFrequencyMhz() != want) setCpuFrequencyMhz(want);
+}
+
+static bool soundsView = true;     // sbloccato: suoni di oggi (true) o dettagli (false)
+
 static void setState(UiState st) {
   uiState = st;
+  soundsView = true;
   menuOpen = false;
   timeOpen = false;
   ringsDirty = true;
   uiDirty = true;
   lastInput = millis();
-  // CPU veloce solo mentre si usa (sbloccato o modalita' rete): risposta pronta al touch
-  setCpuFrequencyMhz(st == ST_UNLOCKED || netActive() ? CPU_MHZ_NET : CPU_MHZ);
+  applyCpu();
   touchFor(st == ST_UNLOCKED || netActive());
   if (st == ST_SCREEN_OFF) {
     panel->setBrightness(0);
@@ -600,7 +736,7 @@ static void drawScreen() {
   uiDirty = false;
   if (netActive()) { netUiDraw(); ringsDirty = true; return; }
   if (uiState == ST_CLOCK) drawClock();
-  else if (uiState == ST_UNLOCKED) { if (timeOpen) stDraw(); else if (menuOpen) drawMenu(); else drawDetails(); }
+  else if (uiState == ST_UNLOCKED) { if (timeOpen) stDraw(); else if (menuOpen) drawMenu(); else if (soundsView) drawSounds(); else drawDetails(); }
 }
 
 static void powerOff(const char *why) {
@@ -631,7 +767,7 @@ static void enterNet() {
 // dopo l'uscita (Esci, BOOT tenuto, o 10 minuti senza tocchi): si torna alle impostazioni
 static void afterNet() {
   if (uiState != ST_SCREEN_OFF) { setState(ST_UNLOCKED); menuOpen = true; }
-  else { setCpuFrequencyMhz(CPU_MHZ); touchFor(false); }
+  else { applyCpu(); touchFor(false); }
 }
 
 static void leaveNet() {
@@ -742,6 +878,13 @@ void setup() {
   bool i2sOk = i2s.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
   if (i2sOk) { delay(20); es7210Ok = es7210Init(); }
   bootStep("microfoni ES7210", i2sOk && es7210Ok);
+  // riconoscimento dei suoni: modello dalla partizione ffat (verifica MD5), prima del task audio
+  {
+    bool ok = soundBegin();
+    char t[40];
+    snprintf(t, sizeof(t), "suoni: %s", soundModelText());
+    bootStep(t, ok);
+  }
   if (i2sOk) xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 5, nullptr, 0);
   // canali 3-4 spenti; se il livello crolla (i microfoni veri erano li') si riaccendono
   if (i2sOk && es7210Ok) {
@@ -768,8 +911,10 @@ void setup() {
       f.close();
     } else sdOk = false;
     if (sdOk && !SD_MMC.exists(DAY_DIR)) SD_MMC.mkdir(DAY_DIR);
+    if (sdOk && !SD_MMC.exists(SOUND_DIR)) SD_MMC.mkdir(SOUND_DIR);
   }
   bootStep(sdOk ? "microSD" : "microSD assente", sdOk);
+  soundCheckDay();                   // conteggi di oggi dal file /suoni
 
   // 5. Wi-Fi spento: si accende solo nelle impostazioni e per l'NTP automatico
   netBegin(FW_VERSION, beforeUpdateRestart);
@@ -797,6 +942,7 @@ static void handleTouch(const TouchEvent &e) {
     SetTimeResult r = stTouch(e);
     if (r == TS_SAVED) {
       logNote("ora impostata a mano");
+      soundCheckDay();
       timeOpen = false;
       menuOpen = false;
       ringsDirty = true;
@@ -804,7 +950,8 @@ static void handleTouch(const TouchEvent &e) {
     uiDirty = true;
     return;
   }
-  if (e.type != TE_TAP || !menuOpen) return;
+  if (e.type != TE_TAP) return;
+  if (!menuOpen) { soundsView = !soundsView; uiDirty = true; return; }   // suoni <-> dettagli
   if (menuHit(M_NET, e.x, e.y)) { enterNet(); return; }
   if (menuHit(M_TIME, e.x, e.y)) { stOpen(); timeOpen = true; uiDirty = true; return; }
   if (menuHit(M_LOCK, e.x, e.y)) {
@@ -847,12 +994,21 @@ void loop() {
     else { setState(ST_UNLOCKED); menuOpen = true; }
   }
 
+  // Suoni riconosciuti: nel log del giorno e nei conteggi
+  SoundEvent ev;
+  while (soundTakeEvent(&ev)) {
+    soundLog(ev);
+    if (uiState == ST_UNLOCKED && !menuOpen && soundsView) uiDirty = true;
+  }
+  applyCpu();
+
   // Ora: dopo una sincronizzazione NTP (modalita' rete) si aggiorna l'RTC
   if (netTakeNtpSync()) {
     bool ok = rtcFromSystem();
     logNote(ok ? "ora sincronizzata (NTP -> RTC)" : "NTP ok, scrittura RTC non riuscita");
     ntpLast = (uint32_t)time(nullptr);
     cfg.putUInt("ntp_last", ntpLast);
+    soundCheckDay();
     uiDirty = true;
   }
 
@@ -908,6 +1064,7 @@ void loop() {
 
     lastMinute = minute;
     ringsDirty = true;
+    soundCheckDay();                 // a mezzanotte i conteggi ripartono
     netThisMinute = netActive() || netSyncBusy();
 
     // batteria quasi scarica: spegnimento in qualunque stato (due letture di fila, senza USB)

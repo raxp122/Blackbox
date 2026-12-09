@@ -27,7 +27,7 @@ code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0
   <h1><i></i>Scatola Nera</h1>
   <span class="ver">Firmware __VERSION__ · Waveshare ESP32-S3-Touch-AMOLED-1.75</span>
   <p>La "scatola nera della giornata": registra cosa succede intorno (livelli sonori,
-    batteria, presto i suoni riconosciuti), mai cosa viene detto. Questa pagina installa il firmware via USB la prima volta;
+    batteria, suoni riconosciuti sulla scheda), mai cosa viene detto: l'audio non viene mai salvato. Questa pagina installa il firmware via USB la prima volta;
     poi la scheda si aggiorna da sola via Wi-Fi.</p>
 
   <div class="card">
@@ -58,6 +58,8 @@ code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0
         password. <i>Salvate</i> mostra l'elenco: tocca per collegarti, <b>X</b> per dimenticarla.</li>
       <li>Appena collegata, la scheda controlla le release su GitHub. Se c'e' una versione nuova
         tocca <i>Installa</i> (o premi <b>BOOT</b>): scarica, verifica e si riavvia.</li>
+      <li>Il modello dei suoni (circa 4 MB) lo scrive gia' l'installer; altrimenti, a firmware
+        aggiornato, la scheda lo scarica da sola (o tocca <i>Scarica i suoni</i>).</li>
       <li>Per uscire tocca <i>Esci</i>, tieni <b>BOOT</b> 2 s o premi <b>PWR</b>; dopo 10 minuti senza
         tocchi esce da sola.</li>
     </ol>
@@ -68,11 +70,14 @@ code{background:#0f0f12;border:1px solid var(--line);border-radius:6px;padding:0
   <div class="card">
     <h2>Tasti</h2>
     <ul>
+      <li>Suoni: <code>/suoni/AAAA-MM-GG.csv</code> sulla microSD, una riga per suono riconosciuto
+        (ora, gruppo, etichetta, confidenza, durata, picco in dB).</li>
       <li><b>PWR</b> breve: schermo spento ↔ orologio · lungo (2 s): spegnimento.</li>
       <li><b>BOOT</b> breve: sblocca / blocca (nelle impostazioni: indietro) · lungo (2 s): impostazioni
         (rete e aggiornamenti, ora e data, blocco automatico, luminosita' dell'orologio).</li>
       <li>Bloccato: solo ora, data e batteria, aggiornati una volta al minuto. Sbloccato: anelli
-        (decibel e batteria) e dettagli; dopo 30 s senza tocchi torna l'orologio.</li>
+        (decibel e batteria) e i suoni di oggi; un tocco mostra i dettagli; dopo 30 s senza tocchi
+        torna l'orologio.</li>
     </ul>
   </div>
   <p class="note"><a href="https://github.com/raxp122/Blackbox">Codice sorgente e release su GitHub</a>

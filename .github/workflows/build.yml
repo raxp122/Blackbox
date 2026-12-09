@@ -2,7 +2,8 @@ name: Build
 
 # Builds the firmware on every push and pull request (the files are in the run's artifacts).
 # A push to main also publishes:
-#   - a GitHub release (version.json + blackbox-app.bin): the board updates itself from it (OTA)
+#   - a GitHub release (version.json + blackbox-app.bin): the board updates itself from it (OTA),
+#     plus the sound model (model.json + blackbox-model.bin) for the "ffat" partition
 #   - the web installer on GitHub Pages (first flash over USB from the browser)
 on:
   push:
@@ -53,6 +54,37 @@ jobs:
           git diff --exit-code -- ScatolaNera/ca_roots.h || echo "::warning::ca_roots.h differs from the current Mozilla roots"
           git checkout -- tools/ca_roots.pem ScatolaNera/ca_roots.h
 
+      # Sound model (YAMNet int8, tools/yamnet/build_model.py): rebuilt only when the scripts or
+      # MODEL_VER change, otherwise taken from the cache
+      - name: Model version
+        id: mver
+        run: |
+          mv=$(sed -n 's/^#define MODEL_VER *\([0-9]*\).*/\1/p' ScatolaNera/sound.h)
+          test -n "$mv"
+          echo "mv=$mv" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: mcache
+        with:
+          path: model
+          key: model-${{ steps.mver.outputs.mv }}-${{ hashFiles('tools/yamnet/**') }}
+
+      - uses: actions/setup-python@v5
+        if: steps.mcache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Build the sound model
+        if: steps.mcache.outputs.cache-hit != 'true'
+        run: |
+          pip install --quiet tensorflow-cpu tf_keras scipy
+          python3 tools/yamnet/build_model.py /tmp/model-work model
+
+      - name: Sound model report
+        run: |
+          ls -l model
+          python3 -c "import json; d=json.load(open('model/model.json')); print(json.dumps({k: v for k, v in d.items() if k != 'report'})); print(d.get('report', ''))"
+
       - uses: arduino/setup-arduino-cli@v2
 
       - uses: actions/cache@v4
@@ -101,6 +133,8 @@ jobs:
           sed "s/__VERSION__/$v/g" web/index.html > site/index.html
           sed "s/__VERSION__/$v/g" web/manifest.json > site/manifest.json
           cp blackbox.bin version.json site/
+          cp model/blackbox-model.bin model/model.json .
+          cp blackbox-model.bin site/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -110,6 +144,8 @@ jobs:
             blackbox.bin
             blackbox-app.bin
             version.json
+            blackbox-model.bin
+            model.json
             build/ScatolaNera.ino.elf
 
       - name: Publish the release (main only)
@@ -126,10 +162,13 @@ jobs:
             - **On the board (OTA):** hold BOOT for 2 s, pick the home Wi-Fi on the screen, then tap "Installa".
             - **USB, first install:** the web installer (GitHub Pages of this repository), or `blackbox.bin` at `0x0` with esptool (this one also clears the saved Wi-Fi).
             - **USB, app only:** `blackbox-app.bin` at `0x10000`.
+            - **Sound model:** downloaded by the board (settings > Rete e aggiornamenti > "Scarica i suoni") or written by the web installer; by hand `blackbox-model.bin` at `0x610000`.
           files: |
             blackbox.bin
             blackbox-app.bin
             version.json
+            blackbox-model.bin
+            model.json
 
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

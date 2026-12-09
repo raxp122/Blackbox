@@ -11,6 +11,7 @@
 
 enum NetSta { LINK_NONE, LINK_CONNECTING, LINK_CONNECTED, LINK_FAILED };
 enum OtaState { OTA_IDLE, OTA_CHECKING, OTA_UP_TO_DATE, OTA_AVAILABLE, OTA_DOWNLOADING, OTA_DONE, OTA_ERROR };
+enum ModelDl { MDL_IDLE, MDL_DOWNLOADING, MDL_DONE, MDL_ERROR };   // modello dei suoni
 
 void netBegin(const char *fwVersion, void (*beforeRestart)());   // legge la rete salvata (NVS)
 void netStart();               // collegamento alla rete salvata (se c'e')
@@ -48,5 +49,11 @@ int otaProgress();
 const char *otaLatest();
 const char *otaError();
 bool otaBusy();
+
+// modello dei suoni (~4 MB nella partizione "ffat"): scaricato in automatico quando manca
+void modelInstall();
+ModelDl modelDlState();
+int modelDlProgress();
+const char *modelDlError();
 
 int versionCompare(const char *a, const char *b);   // >0 se a e' piu' nuova di b

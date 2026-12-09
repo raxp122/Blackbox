@@ -30,7 +30,7 @@ Decisioni prese:
 | **Spento** | spento | spento | spento | solo l'RTC tiene l'ora | PWR lungo (2 s), o batteria < 10% |
 | **Schermo spento** | spento | spento | spento | ascolta e registra | PWR breve da "orologio" |
 | **Orologio (bloccato)** | luminosità bassa, ridisegno **1 volta al minuto** | spento | spento | ora, data, batteria (pixel shift) | PWR breve da "schermo spento"; BOOT da "sbloccato"; dopo 30 s senza tocchi |
-| **Sbloccato** | luminosità normale | attivo | spento | anelli e suoni (dalla v0.10) | BOOT breve da "orologio" |
+| **Sbloccato** | luminosità normale | attivo | spento | anelli e suoni di oggi (ghiera dalla v0.10) | BOOT breve da "orologio" |
 | **Impostazioni** | luminosità normale | attivo | solo in "Rete e aggiornamenti" | rete, aggiornamenti, ora, blocco, luminosità | BOOT tenuto 2 s |
 
 Tasti: **PWR breve** = schermo spento ↔ orologio · **PWR lungo** = spegni · **BOOT breve** =
@@ -107,13 +107,16 @@ In due rilasci, così il risparmio si misura da solo con una prova notturna.
 - [ ] Prova: autonomia con il Wi-Fi spento (atteso un guadagno, da misurare).
 
 ### v0.9 — Riconoscimento dei suoni (log)
-- Partizione o file per il modello, caricamento in PSRAM, TFLite Micro + ESP-NN.
-- Log-mel 64 bande da 16 kHz come YAMNet; buffer circolare di 2 s.
-- Rivelatore di eventi (soglia adattiva sul fondo), classificazione solo sugli eventi.
-- Log sulla microSD: `/suoni/AAAA-MM-GG.csv` con ora, etichetta, confidenza, durata;
+- [x] Modello nella partizione `ffat` (0x610000, letto in place), arena in PSRAM, TFLite Micro
+  del core Arduino; costruito dalla CI e scaricato dalle impostazioni (o dall'installer web).
+- [x] Log-mel 64 bande da 16 kHz come YAMNet; buffer circolare di 2 s in PSRAM.
+- [x] Rivelatore di eventi (soglia adattiva sul fondo), classificazione solo sugli eventi.
+- [x] Log sulla microSD: `/suoni/AAAA-MM-GG.csv` con ora, etichetta, confidenza, durata, picco;
   conteggi del giorno. Mai audio.
-- Misure: tempo di inferenza, consumo per evento, falsi positivi; elenco ridotto di etichette
-  utili (le 521 di AudioSet raggruppate).
+- [x] Le 521 classi AudioSet raggruppate in 35 etichette (`tools/yamnet/groups.py`).
+- [x] Schermata provvisoria "Suoni di oggi" da sbloccato (un tocco: dettagli).
+- [ ] Misure sulla scheda: tempo di inferenza (mostrato a schermo), consumo per evento, falsi
+  positivi; ritoccare soglie e gruppi.
 
 ### v0.10 — Schermata dei suoni
 - Da sbloccato: i suoni del giorno con icona, numero di volte e ultima ora.
@@ -134,4 +137,5 @@ In due rilasci, così il risparmio si misura da solo con una prova notturna.
 - Capacità della batteria LiPo (serve per tradurre i % in mA).
 - Taratura dei dB (`DB_OFFSET` = 110 è una stima): serve un fonometro o un'app sul telefono.
 - Il test della v0.3 (8 h → 16%) era con lo schermo acceso o spento? Il CSV lo dice.
-- Licenza e dimensione reale di YAMNet int8 su TFLite Micro: da verificare prima della v0.9.
+- YAMNet è Apache 2.0; int8 senza front-end: ~3,5 MB di .tflite + 0,5 MB dell'ultimo strato,
+  arena ~300 KB. Tempo per finestra sulla scheda: da misurare (stima 0,5-1,5 s a 240 MHz).
