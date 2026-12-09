@@ -2,6 +2,15 @@
 
 ## Next
 
+- Version 0.10: the sounds screen with a dial.
+  - Unlocked, "Suoni di oggi" is position 0 of a dial: run a finger along the edge (start more
+    than 150 px from the centre, ~24° per step, clockwise = next) or swipe up/down. After the
+    summary there is one card per sound heard today, most frequent first: name, how many times,
+    last time, an example AudioSet label, best confidence. Dots inside the rings show the
+    position. A rotation never counts as a tap; a tap still switches to the details.
+  - Today's data per group (count, last time, best confidence and its label) is rebuilt from
+    `/suoni/YYYY-MM-DD.csv` at boot.
+  - Minutes with a recognised sound are violet ticks on the dB ring.
 - Diagnostics to share, as in AmuletOS:
   - settings > "Diagnostica (QR)": a short record (version, reset reason, battery, SD, sound
     model state and TFLite Micro message, inference time, errors, heap/PSRAM, core dump summary

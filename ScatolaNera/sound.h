@@ -49,6 +49,7 @@ const char *soundGroupName(int g);
 const char *soundClassName(int c);
 int soundGroupCount();
 int soundGroupByName(const char *name);   // -1 se non c'e'
+int soundClassByName(const char *name);   // -1 se non c'e'
 
 // download del modello (modalita' rete): si ferma il classificatore e si libera la flash
 const esp_partition_t *soundPartition();
