@@ -1,0 +1,149 @@
+name: Build
+
+# Builds the firmware on every push and pull request (the files are in the run's artifacts).
+# A push to main also publishes:
+#   - a GitHub release (version.json + blackbox-app.bin): the board updates itself from it (OTA)
+#   - the web installer on GitHub Pages (first flash over USB from the browser)
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # the release
+  pages: write      # the web installer
+  id-token: write
+
+env:
+  CORE_VERSION: "3.3.10"
+  CORE_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+  FQBN: esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc
+  WAVESHARE_REPO: https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: ver
+        run: |
+          series=$(sed -n 's/^#define FW_SERIES *"\([0-9.]*\)".*/\1/p' ScatolaNera/ScatolaNera.ino)
+          test -n "$series"
+          v="$series.${{ github.run_number }}"
+          echo "#define FW_BUILD \"${{ github.run_number }}\"" > ScatolaNera/build_info.h
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          echo "Firmware $v"
+
+      - name: HTTPS roots reach the GitHub release hosts
+        # the firmware trusts only tools/ca_roots.pem: if GitHub changes CA, this fails first
+        run: |
+          mkdir -p /tmp/no-ca
+          for u in https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com; do
+            curl -sS -o /dev/null --cacert tools/ca_roots.pem --capath /tmp/no-ca "$u" || { echo "::error::$u is not trusted by tools/ca_roots.pem: run tools/make_ca_roots.py"; exit 1; }
+          done
+          # Mozilla list from the certifi wheel (the distro's certifi points to the system bundle)
+          pip download --quiet --no-deps certifi -d /tmp/certifi
+          (cd /tmp/certifi && unzip -oq certifi-*.whl)
+          python3 tools/make_ca_roots.py /tmp/certifi/certifi/cacert.pem
+          git diff --exit-code -- ScatolaNera/ca_roots.h || echo "::warning::ca_roots.h differs from the current Mozilla roots"
+          git checkout -- tools/ca_roots.pem ScatolaNera/ca_roots.h
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino15-esp32-${{ env.CORE_VERSION }}
+
+      - name: ESP32 core ${{ env.CORE_VERSION }}
+        run: |
+          arduino-cli core update-index --additional-urls "$CORE_INDEX"
+          arduino-cli core install "esp32:esp32@$CORE_VERSION" --additional-urls "$CORE_INDEX"
+
+      - name: Waveshare libraries
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse "$WAVESHARE_REPO" ws
+          git -C ws sparse-checkout set examples/arduino/libraries
+          echo "Waveshare commit: $(git -C ws rev-parse HEAD)"
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --libraries ws/examples/arduino/libraries \
+            --warnings default --output-dir build ScatolaNera
+
+      - name: Release files
+        run: |
+          v="${{ steps.ver.outputs.v }}"
+          cp build/ScatolaNera.ino.bin blackbox-app.bin
+          # full image for esptool at 0x0, without the trailing 0xFF (16 MB -> ~1 MB)
+          python3 - <<'PY'
+          data = open("build/ScatolaNera.ino.merged.bin", "rb").read()
+          end = len(data.rstrip(b"\xff"))
+          end = (end + 4095) // 4096 * 4096
+          open("blackbox.bin", "wb").write(data[:end])
+          print("blackbox.bin: %d bytes" % end)
+          PY
+          # parts for the web installer: writing them leaves the saved Wi-Fi (NVS at 0x9000) alone
+          mkdir -p site
+          cp build/ScatolaNera.ino.bootloader.bin site/bootloader.bin
+          cp build/ScatolaNera.ino.partitions.bin site/partitions.bin
+          cp "$(arduino-cli config get directories.data)/packages/esp32/hardware/esp32/$CORE_VERSION/tools/partitions/boot_app0.bin" site/boot_app0.bin
+          cp blackbox-app.bin site/
+          size=$(stat -c %s blackbox-app.bin)
+          md5=$(md5sum blackbox-app.bin | cut -d' ' -f1)
+          echo "{\"version\":\"$v\",\"size\":$size,\"md5\":\"$md5\"}" > version.json
+          cat version.json
+          sed "s/__VERSION__/$v/g" web/index.html > site/index.html
+          sed "s/__VERSION__/$v/g" web/manifest.json > site/manifest.json
+          cp blackbox.bin version.json site/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-firmware-${{ steps.ver.outputs.v }}
+          if-no-files-found: error
+          path: |
+            blackbox.bin
+            blackbox-app.bin
+            version.json
+            build/ScatolaNera.ino.elf
+
+      - name: Publish the release (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          name: Scatola Nera ${{ steps.ver.outputs.v }}
+          target_commitish: ${{ github.sha }}
+          make_latest: "true"
+          body: |
+            Scatola Nera ${{ steps.ver.outputs.v }} — see CHANGELOG.md.
+
+            - **On the board (OTA):** hold BOOT for 2 s, connect the phone to the hotspot shown on the screen, then press BOOT (or "Installa" on the page).
+            - **USB, first install:** the web installer (GitHub Pages of this repository), or `blackbox.bin` at `0x0` with esptool (this one also clears the saved Wi-Fi).
+            - **USB, app only:** `blackbox-app.bin` at `0x10000`.
+          files: |
+            blackbox.bin
+            blackbox-app.bin
+            version.json
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: site
+
+  pages:
+    # Needs Settings › Pages › Source = "GitHub Actions". Until then this job fails on its own
+    # without blocking the release.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
