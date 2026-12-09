@@ -3,6 +3,7 @@
 #include "keyboard.h"
 #include "net.h"
 #include "ui.h"
+#include "sound.h"
 
 #define MAX_AP 24
 #define ROWS 5                       // reti per pagina
@@ -107,10 +108,19 @@ static void drawHome() {
     case OTA_ERROR:       snprintf(line, sizeof(line), "%s", otaError()); c = C_RED; sz = 1; break;
     default:              line[0] = 0; break;
   }
-  if (line[0]) centerText(line, sz == 2 ? 184 : 190, sz, c);
+  if (line[0]) centerText(line, sz == 2 ? 176 : 182, sz, c);
 
-  if (os == OTA_DOWNLOADING || os == OTA_DONE) {
-    int w = 300 * otaProgress() / 100;
+  // modello dei suoni
+  ModelDl md = modelDlState();
+  uint16_t mc = C_DIM;
+  if (md == MDL_DOWNLOADING) { snprintf(line, sizeof(line), "suoni: scarico il modello %d%%", modelDlProgress()); mc = C_AMBER; }
+  else if (md == MDL_ERROR) { snprintf(line, sizeof(line), "suoni: %s", modelDlError()); mc = C_RED; }
+  else { snprintf(line, sizeof(line), "suoni: %s", soundModelText()); mc = soundModelState() == MODEL_OK ? C_GREEN : C_AMBER; }
+  centerText(line, 204, 1, mc);
+
+  bool otaDl = os == OTA_DOWNLOADING || os == OTA_DONE;
+  if (otaDl || md == MDL_DOWNLOADING) {
+    int w = 300 * (otaDl ? otaProgress() : modelDlProgress()) / 100;
     gfx->drawRoundRect(SCR_C - 150, 236, 300, 16, 8, C_AMBER);
     if (w > 8) gfx->fillRoundRect(SCR_C - 150, 236, w, 16, 8, C_AMBER);
     centerText("non spegnere", 280, 2, C_DIM);
@@ -120,6 +130,8 @@ static void drawHome() {
     button(B_SAVEDB.cx, B_SAVEDB.cy, B_SAVEDB.w, B_SAVEDB.h, line, C_CARD, netSavedCount() ? C_TEXT : C_FAINT);
     if (os == OTA_AVAILABLE) {
       button(B_OTA.cx, B_OTA.cy, B_OTA.w, B_OTA.h, "Installa", C_AMBER, RGB565_BLACK);
+    } else if (os == OTA_UP_TO_DATE && soundModelState() != MODEL_OK && ns == LINK_CONNECTED) {
+      button(B_OTA.cx, B_OTA.cy, B_OTA.w, B_OTA.h, "Scarica i suoni", C_AMBER, RGB565_BLACK);
     } else {
       bool can = ns == LINK_CONNECTED && os != OTA_CHECKING;
       button(B_OTA.cx, B_OTA.cy, B_OTA.w, B_OTA.h, "Controlla", C_CARD, can ? C_TEXT : C_FAINT);
@@ -220,11 +232,12 @@ void netUiTouch(const TouchEvent &e) {
   }
   if (scr == S_HOME) {
     OtaState os = otaState();
-    if (e.type != TE_TAP || os == OTA_DOWNLOADING || os == OTA_DONE) return;
+    if (e.type != TE_TAP || os == OTA_DOWNLOADING || os == OTA_DONE || modelDlState() == MDL_DOWNLOADING) return;
     if (hit(B_CHOOSE, e)) openList();
     else if (hit(B_SAVEDB, e)) { if (netSavedCount()) scr = S_SAVED; }
     else if (hit(B_OTA, e)) {
       if (os == OTA_AVAILABLE) otaInstall();
+      else if (os == OTA_UP_TO_DATE && soundModelState() != MODEL_OK && netSta() == LINK_CONNECTED) modelInstall();
       else if (netSta() == LINK_CONNECTED && os != OTA_CHECKING) otaCheck();
     } else if (hit(B_EXIT, e)) netStop();
     return;

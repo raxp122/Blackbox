@@ -2,6 +2,37 @@
 
 ## Next
 
+- Version 0.9: sound recognition on the board.
+  - Model: YAMNet (Apache 2.0) without its audio front-end, int8 for TFLite Micro (the one
+    bundled with Arduino-ESP32 3.3.10, with ESP-NN). The last layer (1024 -> 521) runs in C with
+    per-class int8 weights. Built by the CI (`tools/yamnet/build_model.py`, int8 calibration on
+    ESC-50, agreement report in the build log and in `model.json`) and published with every
+    release as `blackbox-model.bin` + `model.json`.
+  - Channel equalisation before quantisation (`tools/yamnet/cle.py`, exact in float): in the
+    last layers a few channels reach 20-40 while the median stays below 0.5, so plain int8 lost
+    almost everything (same group as the float model on ESC-50 in 15% of the windows; 87% with
+    the equalisation). Int16 activations (16x8) would reach ~97% but without ESP-NN: kept as an
+    option once the inference time on the board is known.
+  - The model lives in the `ffat` partition (0x610000, unused until now; the partition scheme is
+    unchanged), with a 4096-byte header (`BBSM`, version, offsets, quantisation, MD5). Read in
+    place with `esp_partition_mmap`, checked by MD5 at boot ("suoni: ..." boot step); the
+    tensor arena (384 KB) is in PSRAM.
+  - Download on the board: settings > "Rete e aggiornamenti" downloads it automatically once the
+    firmware is up to date (or "Scarica i suoni"), with a progress bar; the web installer writes
+    it too.
+  - Front-end on the board as YAMNet: 16 kHz, 25 ms Hann window, 10 ms hop, 512-point FFT, 64
+    mel bands 125-7500 Hz, log(x + 0.001), 96 frames (0.96 s). Checked against TensorFlow.
+  - Two stages: the level detector stays on (adaptive floor; an event starts 8 dB above it and
+    at least 42 dB); the last 2 s of audio sit in a ring buffer in PSRAM (never written
+    anywhere). During an event the classifier analyses the first window after 0.5 s, then one
+    every 2 s; the CPU goes to 240 MHz only while it computes.
+  - The 521 AudioSet classes are grouped into 35 Italian labels plus "ignored" (silence, noise,
+    ambient), `tools/yamnet/groups.py` -> `ScatolaNera/sound_tables.h`.
+  - Log: `/suoni/YYYY-MM-DD.csv` (`ora,gruppo,etichetta,confidenza,durata_s,db_picco`, one row per
+    group heard in an event, score >= 0.30); `/suoni/senza-data.csv` without a valid time. The
+    day's counts are rebuilt from the file at boot and reset at midnight.
+  - Unlocked screen: "Suoni di oggi" (top 6 groups with counts, last sound with time and
+    confidence, inference time); a tap switches to the details and back.
 - Version 0.8: new direction (sound recognition next, see ROADMAP), Wi-Fi only in the settings.
 - BOOT held 2 s opens the settings (network and updates, time and date, auto-lock, clock
   brightness); leaving network mode goes back to them. A tap on the unlocked screen no longer

@@ -14,9 +14,13 @@
 #include "esp_sntp.h"
 #include "rtc.h"
 #include "ca_roots.h"
+#include "sound.h"
+#include <MD5Builder.h>
 
 #define URL_VERSION "https://github.com/" OTA_REPO "/releases/latest/download/version.json"
 #define URL_APP     "https://github.com/" OTA_REPO "/releases/latest/download/blackbox-app.bin"
+#define URL_MJSON   "https://github.com/" OTA_REPO "/releases/latest/download/model.json"
+#define URL_MODEL   "https://github.com/" OTA_REPO "/releases/latest/download/blackbox-model.bin"
 #define STA_TRY_MS     15000           // tempo per ogni rete salvata
 #define LINK_SCAN_MS   8000            // scansione per scegliere tra le reti salvate
 #define MAX_SAVED      5
@@ -34,6 +38,10 @@ static uint32_t staStart = 0, lastActivity = 0;
 static bool checkedThisLink = false;
 
 static volatile OtaState ota = OTA_IDLE;
+static volatile ModelDl mdl = MDL_IDLE;
+static volatile int mdlPct = 0;
+static char mdlErr[48];
+static bool modelTried = false;
 static volatile int otaPct = 0;
 static volatile bool busy = false;
 static char latest[24], errMsg[64], latestMd5[33];
@@ -182,10 +190,97 @@ static void doInstall() {
   restartSoon();
 }
 
-enum Job { JOB_CHECK, JOB_INSTALL };
+// ---------------- modello dei suoni ----------------
+// model.json {"version":N,"size":...,"md5":"..."} e blackbox-model.bin dalla stessa release.
+// Si scrive nella partizione "ffat": prima si cancella l'intestazione (modello non valido),
+// poi i dati a blocchi da 64 KB, e l'intestazione per ultima, solo se l'MD5 torna.
+static void mfail(const char *msg) {
+  strlcpy(mdlErr, msg, sizeof(mdlErr));
+  mdl = MDL_ERROR;
+  Serial.printf("[modello] %s\n", msg);
+}
+
+static void doModel() {
+  mdl = MDL_DOWNLOADING;
+  mdlPct = 0;
+  mdlErr[0] = 0;
+  if (sta != LINK_CONNECTED) { mfail("non collegato a internet"); return; }
+  if (!waitClock()) { mfail("ora non sincronizzata (NTP)"); return; }
+  NetworkClientSecure client;
+  client.setCACert(CA_ROOTS);
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setTimeout(20000);
+  if (!http.begin(client, URL_MJSON) || http.GET() != 200) { http.end(); mfail("model.json non trovato"); return; }
+  String body = http.getString();
+  http.end();
+  char v[12] = "", sz[16] = "", md5hex[33] = "";
+  jsonField(body, "version", v, sizeof(v));
+  jsonField(body, "size", sz, sizeof(sz));
+  jsonField(body, "md5", md5hex, sizeof(md5hex));
+  size_t len = atoi(sz);
+  if (atoi(v) != MODEL_VER) { snprintf(mdlErr, sizeof(mdlErr), "la release ha il modello v%s", v); mdl = MDL_ERROR; return; }
+  const esp_partition_t *p = soundPartition();
+  if (!p || len < 8192 || len > p->size || strlen(md5hex) != 32) { mfail("modello o partizione non validi"); return; }
+
+  int code = -1;
+  for (int attempt = 0; attempt < 3 && code != 200; attempt++) {
+    if (attempt) { http.end(); delay(2000); }
+    if (http.begin(client, URL_MODEL)) code = http.GET();
+  }
+  if (code != 200 || http.getSize() != (int)len) { http.end(); mfail("download del modello non riuscito"); return; }
+
+  soundSuspend();                            // il classificatore non legge piu' la flash
+  static uint8_t buf[4096], head[4096];
+  esp_partition_erase_range(p, 0, 4096);     // da qui il modello vecchio non vale piu'
+  uint32_t erased = 4096;
+  MD5Builder md5;
+  md5.begin();
+  NetworkClient *st = http.getStreamPtr();
+  size_t done = 0;
+  bool ok = true;
+  while (done < len && ok) {
+    size_t want = len - done < sizeof(buf) ? len - done : sizeof(buf), got = 0;
+    uint32_t t = millis();
+    while (got < want && millis() - t < 20000) {
+      int a = st->available();
+      if (a > 0) {
+        int r = st->read(buf + got, (size_t)a < want - got ? a : want - got);
+        if (r > 0) { got += r; t = millis(); }
+      } else if (!http.connected()) break;
+      else delay(2);
+    }
+    if (got != want) { ok = false; break; }
+    md5.add(buf, got);
+    if (done == 0) memcpy(head, buf, sizeof(head));   // l'intestazione si scrive alla fine
+    else {
+      while (erased < done + got) {
+        uint32_t chunk = 65536 - (erased % 65536);
+        if (erased + chunk > p->size) chunk = p->size - erased;
+        if (esp_partition_erase_range(p, erased, chunk) != ESP_OK) { ok = false; break; }
+        erased += chunk;
+      }
+      if (ok && esp_partition_write(p, done, buf, got) != ESP_OK) ok = false;
+    }
+    done += got;
+    mdlPct = done * 100 / len;
+  }
+  http.end();
+  md5.calculate();
+  if (!ok) { soundResume(); mfail("download interrotto"); return; }
+  if (strcasecmp(md5.toString().c_str(), md5hex) != 0) { soundResume(); mfail("MD5 del modello sbagliato"); return; }
+  esp_partition_write(p, 0, head, sizeof(head));
+  if (!soundResume()) { mfail(soundModelText()); return; }
+  mdl = MDL_DONE;
+  Serial.println("[modello] installato");
+}
+
+enum Job { JOB_CHECK, JOB_INSTALL, JOB_MODEL };
 static void otaTask(void *arg) {
   Job j = (Job)(intptr_t)arg;
-  if (j == JOB_CHECK) doCheck(); else doInstall();
+  if (j == JOB_CHECK) doCheck();
+  else if (j == JOB_MODEL) doModel();
+  else doInstall();
   busy = false;
   vTaskDelete(nullptr);
 }
@@ -202,6 +297,10 @@ static void runJob(Job j) {
 
 void otaCheck() { runJob(JOB_CHECK); }
 void otaInstall() { if (ota == OTA_AVAILABLE) runJob(JOB_INSTALL); }
+void modelInstall() { if (!busy && sta == LINK_CONNECTED) runJob(JOB_MODEL); }
+ModelDl modelDlState() { return mdl; }
+int modelDlProgress() { return mdlPct; }
+const char *modelDlError() { return mdlErr; }
 
 // ---------------- Wi-Fi ----------------
 // Collegamento: una scansione breve, poi le reti salvate visibili dalla piu' forte, poi le
@@ -471,6 +570,8 @@ void netStart() {
   sntp_set_time_sync_notification_cb(onNtp);
   configTzTime(TZ_ROME, "pool.ntp.org", "time.google.com");
   active = true;
+  modelTried = false;
+  if (mdl != MDL_DOWNLOADING) mdl = MDL_IDLE;
   lastActivity = millis();
   if (ota != OTA_AVAILABLE) ota = OTA_IDLE;
   errMsg[0] = 0;
@@ -493,6 +594,11 @@ void netLoop() {
   if (sta == LINK_CONNECTED && !checkedThisLink && !busy) {
     checkedThisLink = true;
     if (ota == OTA_IDLE || ota == OTA_ERROR) otaCheck();
+  }
+  // firmware aggiornato ma senza il modello dei suoni (o con uno vecchio): lo scarica, una volta
+  if (sta == LINK_CONNECTED && !busy && !modelTried && ota == OTA_UP_TO_DATE && soundModelState() != MODEL_OK) {
+    modelTried = true;
+    runJob(JOB_MODEL);
   }
   if (busy) lastActivity = millis();
   if (millis() - lastActivity > NET_IDLE_MS) netStop();
