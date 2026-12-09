@@ -10,6 +10,7 @@ struct TouchEvent {
   int x, y;          // tocco: punto toccato; gesto: punto di partenza
 };
 
-bool touchBegin();                 // reset del controller e verifica che risponda
+bool touchBegin();                 // reset del controller e verifica che risponda (anche risveglio)
+bool touchSleep();                 // controller in sleep fino al prossimo touchBegin()
 TouchEvent touchPoll();            // da chiamare ogni ~15 ms mentre il touch serve
 bool touchDown();                  // dito appoggiato adesso

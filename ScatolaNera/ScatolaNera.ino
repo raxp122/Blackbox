@@ -1,5 +1,5 @@
 /*
-  Scatola Nera v0.6 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
+  Scatola Nera v0.7 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
   -------------------------------------------------------------------------
   - Microfono (ES7210) sempre attivo: livello in dB ogni ~32 ms, media al minuto
   - Scansione reti Wi-Fi una volta al minuto (solo conteggio, nessuna connessione)
@@ -13,11 +13,14 @@
   - Tasto BOOT: breve = sblocca / blocca (nel menu e in rete: indietro)
                 tenuto 2 s = modalita' rete: Wi-Fi di casa sullo schermo (lista + tastiera),
                 ora via NTP (scritta nell'RTC) e aggiornamenti dalle release GitHub
-  - Ora vera dall'RTC PCF85063 (UTC), mostrata in ora italiana con l'ora legale
-  - Se c'è una microSD: log al minuto in /scatola_nera.csv per la curva di scarica
+  - Ora vera dall'RTC PCF85063 (UTC), mostrata in ora italiana con l'ora legale; NTP automatico
+    una volta al giorno sulla rete salvata, oppure a mano dal menu ("Ora e data")
+  - Se c'è una microSD: log tecnico al minuto in /scatola_nera.csv (curva di scarica) e un file
+    al giorno in /giorni/AAAA-MM-GG.csv con una riga ogni 10 minuti (serve l'ora vera)
+  - Touch in sleep fuori dallo stato sbloccato e dalla modalita' rete
 
   Versione: FW_SERIES qui sotto + numero di build della CI (build_info.h, scritto dalla CI,
-  mai in git). Una build locale si chiama "0.6.0-dev".
+  mai in git). Una build locale si chiama "0.7.0-dev".
 
   Build: Arduino-ESP32 core 3.3.10, scheda "ESP32S3 Dev Module",
          Flash 16MB, Partition "16M Flash (3MB APP/9.9MB FATFS)", PSRAM "OPI PSRAM",
@@ -41,9 +44,10 @@
 #include "touch.h"
 #include "ui.h"
 #include "rtc.h"
+#include "settime.h"
 
 // ---------------- Versione ----------------
-#define FW_SERIES        "0.6"
+#define FW_SERIES        "0.7"
 #if __has_include("build_info.h")
 #include "build_info.h"          // #define FW_BUILD "<numero build CI>"
 #endif
@@ -64,6 +68,10 @@
 #define WIFI_MAX         30      // reti per colore pieno
 #define SEGMENTS         120     // spicchi = minuti mostrati
 #define LOG_PATH         "/scatola_nera.csv"
+#define DAY_DIR          "/giorni"          // un file al giorno: /giorni/AAAA-MM-GG.csv
+#define DAY_SLOT_S       600                // una riga ogni 10 minuti
+#define NTP_EVERY_S      86400UL            // NTP automatico: una volta al giorno
+#define NTP_RETRY_MS     (3UL * 3600000UL)  // dopo un tentativo fallito (rete di casa lontana)
 #define BOOT_LONG_MS     2000    // BOOT tenuto = modalita' rete
 
 #define ES7210_ADDR      0x40
@@ -213,8 +221,55 @@ static void logNote(const char *note) {
   if (f) { f.printf("# %s\n", note); f.close(); }
 }
 
+// File del giorno: una riga ogni 10 minuti di ora vera (locale), costruita dai minuti chiusi.
+//   ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti
+// db_medio = Leq dei 10 minuti (media dell'energia), reti_wifi = massimo visto (-1 = nessuna
+// scansione), min_schermo = minuti con lo schermo acceso, minuti = minuti raccolti nella riga.
+struct DaySlot {
+  long key = -1;                    // (ora UTC in secondi) / DAY_SLOT_S
+  double energy = 0;
+  int nDb = 0, n = 0, wifiMax = -1, batt = -1, scrMin = 0;
+  float peak = -200;
+  bool chg = false;
+};
+static DaySlot daySlot;
+
+static void dayWrite() {
+  if (daySlot.n == 0 || !sdOk) { daySlot = DaySlot(); return; }
+  time_t start = (time_t)daySlot.key * DAY_SLOT_S;
+  struct tm t;
+  localtime_r(&start, &t);
+  char path[40];
+  snprintf(path, sizeof(path), DAY_DIR "/%04d-%02d-%02d.csv", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  bool isNew = !SD_MMC.exists(path);
+  File f = SD_MMC.open(path, FILE_APPEND);
+  if (f) {
+    if (isNew) f.println("ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti");
+    float leq = daySlot.nDb ? 10.0f * log10f((float)(daySlot.energy / daySlot.nDb)) : -200;
+    f.printf("%02d:%02d,%.1f,%.1f,%d,%d,%d,%d,%d\n", t.tm_hour, t.tm_min, leq, daySlot.peak, daySlot.wifiMax,
+             daySlot.batt, daySlot.chg ? 1 : 0, daySlot.scrMin, daySlot.n);
+    f.close();
+  }
+  daySlot = DaySlot();
+}
+
+// un minuto chiuso: va nella riga dei 10 minuti in cui e' passato (serve l'ora vera)
+static void dayAdd(float leq, float peak, int wifi, bool screenOn) {
+  if (!clockValid()) return;
+  long key = (long)((time(nullptr) - 30) / DAY_SLOT_S);
+  if (key != daySlot.key) { dayWrite(); daySlot.key = key; }
+  if (leq > -100) { daySlot.energy += pow(10.0, leq / 10.0); daySlot.nDb++; }
+  if (peak > daySlot.peak) daySlot.peak = peak;
+  if (wifi > daySlot.wifiMax) daySlot.wifiMax = wifi;
+  if (battPct >= 0) daySlot.batt = battPct;
+  daySlot.chg |= charging;
+  if (screenOn) daySlot.scrMin++;
+  daySlot.n++;
+}
+
 // chiamata dal modulo rete subito prima del riavvio dopo un aggiornamento
 static void beforeUpdateRestart() {
+  dayWrite();
   logNote("riavvio per aggiornamento");
   if (sdOk) SD_MMC.end();
   sdOk = false;
@@ -382,8 +437,8 @@ static void drawClock() {
     centerTextAt(line, 286 + dy, 2, C_DIM, dx);
   } else {
     centerTextAt("--:--", 200 + dy, 8, C_FAINT, dx);
-    centerTextAt("ora da impostare:", 280 + dy, 1, C_DIM, dx);
-    centerTextAt("BOOT 2 s, rete di casa", 294 + dy, 1, C_DIM, dx);
+    centerTextAt("ora da impostare: BOOT, menu,", 280 + dy, 1, C_DIM, dx);
+    centerTextAt("Ora e data (o la rete di casa)", 294 + dy, 1, C_DIM, dx);
   }
   present();
 }
@@ -435,20 +490,24 @@ static const int CLOCK_BRI_CHOICES[] = {25, 50, 90};      // luminosita' dell'or
 static const char *CLOCK_BRI_NAMES[] = {"bassa", "media", "alta"};
 static Preferences cfg;
 static int lockSec = 30, clockBriIdx = 0;
+static uint32_t ntpLast = 0;                              // ultima sincronizzazione NTP (UTC, NVS)
+static uint32_t nextNtpTry = 60000;                       // millis(): primo tentativo dopo 1 minuto
 
-static const MenuBtn M_NET = {150, 320}, M_LOCK = {216, 320}, M_BRI = {282, 320}, M_BACK = {360, 180};
-static bool menuHit(const MenuBtn &b, int x, int y) { return abs(x - 233) <= b.w / 2 && abs(y - b.cy) <= 27; }
+static const MenuBtn M_NET = {128, 320}, M_TIME = {186, 330}, M_LOCK = {244, 330}, M_BRI = {302, 320}, M_BACK = {370, 180};
+#define MENU_BTN_H 50
+static bool menuHit(const MenuBtn &b, int x, int y) { return abs(x - 233) <= b.w / 2 && abs(y - b.cy) <= MENU_BTN_H / 2 + 3; }
 
 static void drawMenu() {
   gfx->fillScreen(RGB565_BLACK);
-  centerText("MENU", 76, 3, C_TEXT);
+  centerText("MENU", 62, 3, C_TEXT);
   char t[40];
-  button(233, M_NET.cy, M_NET.w, 54, "Rete e aggiornamenti", C_CARD, C_TEXT);
+  button(233, M_NET.cy, M_NET.w, MENU_BTN_H, "Rete e aggiornamenti", C_CARD, C_TEXT);
+  button(233, M_TIME.cy, M_TIME.w, MENU_BTN_H, "Ora e data", C_CARD, C_TEXT);
   if (lockSec) snprintf(t, sizeof(t), "Blocco auto: %d s", lockSec); else snprintf(t, sizeof(t), "Blocco auto: mai");
-  button(233, M_LOCK.cy, M_LOCK.w, 54, t, C_CARD, C_TEXT);
+  button(233, M_LOCK.cy, M_LOCK.w, MENU_BTN_H, t, C_CARD, C_TEXT);
   snprintf(t, sizeof(t), "Orologio: %s", CLOCK_BRI_NAMES[clockBriIdx]);
-  button(233, M_BRI.cy, M_BRI.w, 54, t, C_CARD, C_TEXT);
-  button(233, M_BACK.cy, M_BACK.w, 50, "Indietro", C_CARD, C_TEXT);
+  button(233, M_BRI.cy, M_BRI.w, MENU_BTN_H, t, C_CARD, C_TEXT);
+  button(233, M_BACK.cy, M_BACK.w, MENU_BTN_H, "Indietro", C_CARD, C_TEXT);
   present();
 }
 
@@ -459,16 +518,28 @@ static void drawMenu() {
 // SBLOCCATO: dettagli e menu, touch attivo; torna bloccato dopo lockSec senza tocchi
 static UiState uiState = ST_CLOCK;
 static bool menuOpen = false;
+static bool timeOpen = false;      // schermata "Ora e data" (dentro il menu)
 static uint32_t lastInput = 0, lastClockKey = 0;
+
+// Il touch serve solo da sbloccato e in modalita' rete: altrimenti il controller dorme
+// (risveglio con il reset, ~60 ms). Il guadagno sulla batteria e' da misurare.
+static bool touchAwake = true;
+static void touchFor(bool want) {
+  if (!touchOk || want == touchAwake) return;
+  if (want) touchBegin(); else touchSleep();
+  touchAwake = want;
+}
 
 static void setState(UiState st) {
   uiState = st;
   menuOpen = false;
+  timeOpen = false;
   ringsDirty = true;
   uiDirty = true;
   lastInput = millis();
   // CPU veloce solo mentre si usa (sbloccato o modalita' rete): risposta pronta al touch
   setCpuFrequencyMhz(st == ST_UNLOCKED || netActive() ? CPU_MHZ_NET : CPU_MHZ);
+  touchFor(st == ST_UNLOCKED || netActive());
   if (st == ST_SCREEN_OFF) {
     panel->setBrightness(0);
     panel->displayOff();
@@ -482,7 +553,7 @@ static void drawScreen() {
   uiDirty = false;
   if (netActive()) { netUiDraw(); ringsDirty = true; return; }
   if (uiState == ST_CLOCK) drawClock();
-  else if (uiState == ST_UNLOCKED) { if (menuOpen) drawMenu(); else drawDetails(); }
+  else if (uiState == ST_UNLOCKED) { if (timeOpen) stDraw(); else if (menuOpen) drawMenu(); else drawDetails(); }
 }
 
 static void powerOff(const char *why) {
@@ -491,7 +562,7 @@ static void powerOff(const char *why) {
   gfx->fillScreen(RGB565_BLACK);
   centerText(why, 222, 3, C_TEXT);
   present();
-  if (sdOk) { logNote(why); SD_MMC.end(); }
+  if (sdOk) { dayWrite(); logNote(why); SD_MMC.end(); }
   delay(800);
   panel->setBrightness(0);
   panel->displayOff();
@@ -514,7 +585,7 @@ static void enterNet() {
 // dopo l'uscita (Esci, PWR, o 10 minuti senza tocchi): si torna ai dettagli, sbloccato
 static void afterNet() {
   if (uiState != ST_SCREEN_OFF) setState(ST_UNLOCKED);
-  else setCpuFrequencyMhz(CPU_MHZ);
+  else { setCpuFrequencyMhz(CPU_MHZ); touchFor(false); }
 }
 
 static void leaveNet() {
@@ -613,6 +684,7 @@ void setup() {
   cfg.begin("scatola", false);
   lockSec = cfg.getInt("lock_s", 30);
   clockBriIdx = constrain(cfg.getInt("clock_bri", 0), 0, 2);
+  ntpLast = cfg.getUInt("ntp_last", 0);
   // touch: per ora serve solo in modalita' rete (lista reti e tastiera)
   touchOk = touchBegin();
   bootStep("touch CST9217", touchOk);
@@ -636,6 +708,7 @@ void setup() {
       f.println("# avvio v" FW_VERSION);
       f.close();
     } else sdOk = false;
+    if (sdOk && !SD_MMC.exists(DAY_DIR)) SD_MMC.mkdir(DAY_DIR);
   }
   bootStep(sdOk ? "microSD" : "microSD assente", sdOk);
 
@@ -662,9 +735,21 @@ void setup() {
 static void handleTouch(const TouchEvent &e) {
   if (e.type == TE_NONE) return;
   lastInput = millis();
+  if (timeOpen) {
+    SetTimeResult r = stTouch(e);
+    if (r == TS_SAVED) {
+      logNote("ora impostata a mano");
+      timeOpen = false;
+      menuOpen = false;
+      ringsDirty = true;
+    } else if (r == TS_CANCEL) timeOpen = false;
+    uiDirty = true;
+    return;
+  }
   if (e.type != TE_TAP) return;
   if (!menuOpen) { menuOpen = true; uiDirty = true; return; }
   if (menuHit(M_NET, e.x, e.y)) { enterNet(); return; }
+  if (menuHit(M_TIME, e.x, e.y)) { stOpen(); timeOpen = true; uiDirty = true; return; }
   if (menuHit(M_LOCK, e.x, e.y)) {
     int n = sizeof(LOCK_CHOICES) / sizeof(LOCK_CHOICES[0]), i = 0;
     while (i < n && LOCK_CHOICES[i] != lockSec) i++;
@@ -694,6 +779,7 @@ void loop() {
   if (reqBoot) {                     // BOOT breve: sblocca / blocca (nel menu e in rete: indietro)
     reqBoot = false;
     if (netActive()) netUiBoot();
+    else if (uiState == ST_UNLOCKED && timeOpen) { timeOpen = false; uiDirty = true; lastInput = millis(); }
     else if (uiState == ST_UNLOCKED && menuOpen) { menuOpen = false; ringsDirty = true; uiDirty = true; lastInput = millis(); }
     else setState(uiState == ST_UNLOCKED ? ST_CLOCK : ST_UNLOCKED);
   }
@@ -703,8 +789,22 @@ void loop() {
   if (netTakeNtpSync()) {
     bool ok = rtcFromSystem();
     logNote(ok ? "ora sincronizzata (NTP -> RTC)" : "NTP ok, scrittura RTC non riuscita");
+    ntpLast = (uint32_t)time(nullptr);
+    cfg.putUInt("ntp_last", ntpLast);
     uiDirty = true;
   }
+
+  // NTP automatico: una volta al giorno (o subito se l'ora non c'e'), sulla rete salvata,
+  // mai con la batteria sotto il 20% senza USB. Un tentativo fallito si ripete dopo 3 ore.
+  if (netSyncLoop() < 0) { logNote("NTP automatico non riuscito"); nextNtpTry = millis() + NTP_RETRY_MS; }
+  if (!netActive() && !netSyncBusy() && !wifiScanning && netHasSaved() && (int32_t)(millis() - nextNtpTry) >= 0) {
+    uint32_t now = (uint32_t)time(nullptr);
+    bool need = !clockValid() || now < ntpLast || now - ntpLast >= NTP_EVERY_S;
+    bool battOk = vbus || charging || battPct >= 20;
+    nextNtpTry = millis() + 10UL * 60000UL;               // si ricontrolla tra 10 minuti
+    if (need && battOk && netSyncStart()) netThisMinute = true;
+  }
+  if (netSyncBusy()) netThisMinute = true;               // radio occupata: niente conteggio reti
 
   // Modalita' rete: schermate touch, collegamento, aggiornamenti; si spegne da sola se inattiva
   if (netActive()) {
@@ -749,12 +849,13 @@ void loop() {
     ringWifi[slot] = wifi;
     ringBatt[slot] = battPct >= 0 ? (battPct | (charging ? RING_CHARGING : 0)) : -1;
     logMinute(lastMinute, leq, peak, wifi, screenCode());
+    dayAdd(leq, peak, wifi, screenCode() != 0);
     Serial.printf("min %lu batt %d%% %dmV dB %.1f picco %.1f wifi %d\n", (unsigned long)lastMinute, battPct, battMv, leq, peak, wifi);
 
     lastMinute = minute;
     ringsDirty = true;
-    netThisMinute = netActive();
-    if (!wifiScanning && !netActive()) { WiFi.scanNetworks(true); wifiScanning = true; }
+    netThisMinute = netActive() || netSyncBusy();
+    if (!wifiScanning && !netActive() && !netSyncBusy()) { WiFi.scanNetworks(true); wifiScanning = true; }
 
     // batteria quasi scarica: spegnimento in qualunque stato (due letture di fila, senza USB)
     static int lowCount = 0;

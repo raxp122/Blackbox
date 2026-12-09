@@ -2,6 +2,16 @@
 
 ## Next
 
+- Version 0.7 (first part, "days").
+- One file per day on the microSD: `/giorni/YYYY-MM-DD.csv`, one row every 10 minutes of real
+  local time (`ora,db_medio,db_picco,reti_wifi,batt_pct,in_carica,min_schermo,minuti`). The
+  per-minute technical log `/scatola_nera.csv` stays.
+- Automatic NTP once a day on the saved network: short background connection (at most 40 s),
+  retried after 3 hours on failure, skipped below 20% battery without USB; the last sync is saved
+  in NVS (`ntp_last`).
+- Manual time and date from the touch screen (menu > "Ora e data"), also written to the RTC.
+- The CST9217 touch controller sleeps outside the unlocked state and network mode (woken by its
+  reset line). The saving is still to be measured.
 - Responsive screen: the rings were drawn with 360 `fillArc` calls, each scanning a whole quadrant
   with floating point (seconds at 80 MHz, with buttons and touch stuck meanwhile). The ring
   geometry is now computed once at boot (pixel -> ring/segment table in PSRAM) and a redraw only
