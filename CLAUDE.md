@@ -67,7 +67,8 @@ Notes:
 - A push to `main` publishes the release `v<FW_SERIES>.<run number>` with `version.json` (`version`, `size`, `md5`), `blackbox-app.bin` (OTA, app at 0x10000) and `blackbox.bin` (trimmed merged image for 0x0), and deploys the web installer to GitHub Pages (https://raxp122.github.io/Blackbox/; Pages source must be "GitHub Actions").
 - The board downloads `https://github.com/raxp122/Blackbox/releases/latest/download/{version.json,blackbox-app.bin}` over HTTPS (roots in `ca_roots.h`, the CI checks they still validate GitHub), checks size and MD5, writes the free OTA slot and restarts.
 - Rollback: `verifyRollbackLater()` returns true and `setup()` calls `markFirmwareValid()` at the end of the boot checklist; if the bootloader has rollback enabled, an update that never gets there goes back to the previous version.
-- Merge to `main` (= OTA release) only when the owner asks.
+- Merge to `main` (= OTA release) **automatically**, without asking, as soon as the PR build is green (owner's standing instruction). Work on a fresh `claude/<topic>-<n>` branch per change, open the PR, wait for CI, squash-merge, then wait for the `main` run and check `releases/latest/download/version.json`. If CI fails, fix and retry; never merge a red build.
+- Changes to Markdown files only (`*.md`) do not run the CI, so they do not publish a release with the same firmware.
 - Bump `FW_SERIES` in the sketch for a new feature version (0.4 -> 0.5); the build number is added by the CI.
 
 ## Network mode
