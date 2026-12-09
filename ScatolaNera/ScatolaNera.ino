@@ -564,6 +564,26 @@ static void drawClock() {
   present();
 }
 
+// testo lungo su piu' righe centrate (dimensione 1: 6 px per carattere)
+static int wrapText(const char *msg, int y, int maxChars, int maxLines, uint16_t color) {
+  int n = strlen(msg), lines = 0;
+  char line[64];
+  if (maxChars > (int)sizeof(line) - 1) maxChars = sizeof(line) - 1;
+  for (int i = 0; i < n && lines < maxLines; lines++) {
+    int len = n - i;
+    if (len > maxChars) {                      // a capo sull'ultimo spazio
+      len = maxChars;
+      for (int k = maxChars; k > maxChars / 2; k--) if (msg[i + k] == ' ') { len = k; break; }
+    }
+    memcpy(line, msg + i, len);
+    line[len] = 0;
+    centerText(line, y + lines * 14, 1, color);
+    i += len;
+    while (i < n && msg[i] == ' ') i++;
+  }
+  return lines;
+}
+
 // Sbloccato: i suoni di oggi (i piu' frequenti), l'ultimo sentito e lo stato del modello.
 // Un tocco passa ai dettagli. La ghiera per scorrere tutti i suoni arriva con la v0.10.
 static void drawSounds() {
@@ -587,6 +607,8 @@ static void drawSounds() {
     if (soundModelState() == MODEL_NONE || soundModelState() == MODEL_OLD || soundModelState() == MODEL_BAD) {
       centerText("BOOT 2 s > Rete e aggiornamenti", 204, 1, C_DIM);
       centerText("> Scarica i suoni", 220, 1, C_DIM);
+    } else if (soundModelState() == MODEL_TFLM_ERROR && soundModelDetail()[0]) {
+      wrapText(soundModelDetail(), 204, 46, 6, C_RED);
     }
   }
   for (int i = 0; i < shown; i++) {
@@ -605,6 +627,11 @@ static void drawSounds() {
     snprintf(line, sizeof(line), "ultimo: %s%s %d%%", ora, soundGroupName(lastSound.group), (int)(lastSound.score * 100 + 0.5f));
     centerText(line, 304, 1, C_VIOLET);
     centerText(soundClassName(lastSound.cls), 318, 1, C_FAINT);
+  }
+  if (soundErrors()) {                         // Invoke() non riuscito: il messaggio al posto dell'ultimo
+    snprintf(line, sizeof(line), "errori di calcolo: %lu", (unsigned long)soundErrors());
+    centerText(line, 290, 1, C_RED);
+    wrapText(soundModelDetail(), 304, 46, 2, C_RED);
   }
   if (soundLastMs()) snprintf(line, sizeof(line), "%d oggi - calcolo %lu ms - %.0f dB", total, (unsigned long)soundLastMs(), (double)dbLive);
   else snprintf(line, sizeof(line), "%d oggi - %.0f dB", total, (double)dbLive);
@@ -884,6 +911,12 @@ void setup() {
     char t[40];
     snprintf(t, sizeof(t), "suoni: %s", soundModelText());
     bootStep(t, ok);
+    if (!ok && soundModelDetail()[0]) {        // il motivo, da fotografare: resta qualche secondo
+      Serial.printf("[suoni] %s\n", soundModelDetail());
+      bootLine += (wrapText(soundModelDetail(), 130 + bootLine * 26, 46, 4, RGB565(255, 107, 89)) * 14 + 25) / 26;
+      present();
+      delay(6000);
+    }
   }
   if (i2sOk) xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 5, nullptr, 0);
   // canali 3-4 spenti; se il livello crolla (i microfoni veri erano li') si riaccendono

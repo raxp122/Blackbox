@@ -6,6 +6,8 @@
 #include <math.h>
 #include <MD5Builder.h>
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include <stdio.h>
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/schema/schema_generated.h"
@@ -30,7 +32,7 @@ static_assert(SOUND_GROUPS <= SOUND_MAX_GROUPS, "troppi gruppi");
 #define SCORE_MIN    0.30f           // confidenza minima per contare un suono
 #define TARGET_RMS   0.05f           // normalizzazione della finestra (-26 dBFS)...
 #define MAX_GAIN     40.0f           // ...con un guadagno massimo
-#define ARENA_SIZE   (384 * 1024)
+#define ARENA_SIZE   (1024 * 1024)   // ~250 KB bastano su PC; il resto per i buffer di ESP-NN
 
 // ---------------- modello nella flash ----------------
 struct __attribute__((packed)) ModelHeader {
@@ -57,6 +59,49 @@ static tflite::MicroInterpreter *interp = nullptr;
 static TaskHandle_t clsTask = nullptr;
 static volatile bool suspended = false;
 
+// ---------------- messaggi di TFLite Micro ----------------
+// La libreria scrive gli errori con printf/ESP_LOG sulla console dell'IDF, che con l'USB CDC
+// di Arduino non si vede: durante il caricamento (e nel task del classificatore) lo stdout va
+// in questo buffer, che si mostra a schermo e sulla seriale.
+static char tflmMsg[200];
+static size_t tflmLen = 0;
+static FILE *capFile = nullptr;
+
+static ssize_t capWrite(void *, const char *buf, size_t n) {
+  for (size_t i = 0; i < n && tflmLen < sizeof(tflmMsg) - 1; i++) {
+    char c = buf[i];
+    if (c == '\r') continue;
+    if (c == '\n') c = ' ';
+    if (c == ' ' && (tflmLen == 0 || tflmMsg[tflmLen - 1] == ' ')) continue;
+    tflmMsg[tflmLen++] = c;
+  }
+  tflmMsg[tflmLen] = 0;
+  return n;
+}
+
+static int capVprintf(const char *fmt, va_list ap) {
+  char t[160];
+  int n = vsnprintf(t, sizeof(t), fmt, ap);
+  if (n > 0) capWrite(nullptr, t, strnlen(t, sizeof(t)));
+  return n;
+}
+
+static FILE *capStream() {
+  if (!capFile) {
+    cookie_io_functions_t fn = {nullptr, capWrite, nullptr, nullptr};
+    capFile = fopencookie(nullptr, "w", fn);
+    if (capFile) setvbuf(capFile, nullptr, _IONBF, 0);
+  }
+  return capFile;
+}
+
+static void tflmNote(const char *what) {       // la fase che e' fallita, prima del messaggio
+  tflmLen = 0;
+  tflmMsg[0] = 0;
+  capWrite(nullptr, what, strlen(what));
+  capWrite(nullptr, ": ", 2);
+}
+
 // ---------------- buffer e rivelatore (task audio) ----------------
 static int16_t *ring = nullptr;      // PSRAM
 static int16_t *win = nullptr;       // finestra copiata per il classificatore
@@ -78,7 +123,7 @@ static volatile int16_t resCls = -1;
 static volatile float resScore = 0;
 static int16_t resTopCls[SOUND_GROUPS];
 static float resTop[SOUND_GROUPS];
-static volatile uint32_t lastMs = 0, nWindows = 0;
+static volatile uint32_t lastMs = 0, nWindows = 0, nErrors = 0;
 
 static QueueHandle_t evQueue = nullptr;
 
@@ -165,6 +210,7 @@ static void classify(const int8_t *emb) {
 }
 
 static void classifierTask(void *) {
+  if (capStream()) stdout = capFile;     // gli errori di Invoke() finiscono in tflmMsg
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (suspended || mstate != MODEL_OK) { clsBusy = false; continue; }
@@ -180,11 +226,14 @@ static void classifierTask(void *) {
     if (gain < 1.0f) gain = 1.0f;
     TfLiteTensor *in = interp->input(0);
     features(in->data.int8, gain);
+    tflmNote("Invoke");
     if (interp->Invoke() == kTfLiteOk) {
+      tflmLen = 0;
+      tflmMsg[0] = 0;
       classify(interp->output(0)->data.int8);
-      nWindows++;
+      nWindows = nWindows + 1;
       resReady = true;
-    }
+    } else nErrors = nErrors + 1;
     lastMs = millis() - t0;
     wantFast = false;
     clsBusy = false;
@@ -317,10 +366,43 @@ static ModelState loadModel() {
     resolver->AddReshape();
   }
   const tflite::Model *model = tflite::GetModel(blob + hdr.tflOff);
+  if (model->version() != TFLITE_SCHEMA_VERSION) {
+    char t[48];
+    snprintf(t, sizeof(t), "schema %lu invece di %d", (unsigned long)model->version(), TFLITE_SCHEMA_VERSION);
+    tflmNote(t);
+    unmap();
+    return MODEL_TFLM_ERROR;
+  }
+  // stdout ed ESP_LOG nel buffer finche' si prepara l'interprete
+  FILE *oldOut = stdout;
+  vprintf_like_t oldLog = esp_log_set_vprintf(capVprintf);
+  if (capStream()) stdout = capFile;
+  tflmNote("interprete");
   interp = new tflite::MicroInterpreter(model, *resolver, arena, ARENA_SIZE);
-  if (interp->AllocateTensors() != kTfLiteOk) { unmap(); return MODEL_TFLM_ERROR; }
+  TfLiteStatus st = interp->initialization_status();
+  if (st == kTfLiteOk) { tflmNote("AllocateTensors"); st = interp->AllocateTensors(); }
+  stdout = oldOut;
+  esp_log_set_vprintf(oldLog);
+  if (st != kTfLiteOk) {
+    Serial.printf("[suoni] TFLite Micro: %s\n", tflmMsg);
+    unmap();
+    return MODEL_TFLM_ERROR;
+  }
   TfLiteTensor *in = interp->input(0);
-  if (in->type != kTfLiteInt8 || in->bytes != FRAMES * MEL_BANDS) { unmap(); return MODEL_TFLM_ERROR; }
+  TfLiteTensor *out = interp->output(0);
+  bool inOk = in->type == kTfLiteInt8 && in->bytes == FRAMES * MEL_BANDS;
+  bool outOk = out->type == kTfLiteInt8 && out->bytes == 1024;
+  Serial.printf("[suoni] ingresso tipo %d %u byte, uscita tipo %d %u byte, arena usata %u byte\n", (int)in->type,
+                (unsigned)in->bytes, (int)out->type, (unsigned)out->bytes, (unsigned)interp->arena_used_bytes());
+  if (!inOk || !outOk) {
+    char t[80];
+    snprintf(t, sizeof(t), "tensori: in %d/%u, out %d/%u", (int)in->type, (unsigned)in->bytes, (int)out->type, (unsigned)out->bytes);
+    tflmNote(t);
+    unmap();
+    return MODEL_TFLM_ERROR;
+  }
+  tflmLen = 0;
+  tflmMsg[0] = 0;
   Serial.printf("[suoni] modello v%lu: %lu byte, arena usata %u byte\n", (unsigned long)hdr.version,
                 (unsigned long)total, (unsigned)interp->arena_used_bytes());
   return MODEL_OK;
@@ -340,6 +422,8 @@ bool soundBegin() {
 }
 
 ModelState soundModelState() { return mstate; }
+const char *soundModelDetail() { return tflmMsg; }
+uint32_t soundErrors() { return nErrors; }
 
 const char *soundModelText() {
   switch (mstate) {
