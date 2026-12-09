@@ -2,7 +2,9 @@
   Scatola Nera v0.7 — firmware per Waveshare ESP32-S3-Touch-AMOLED-1.75
   -------------------------------------------------------------------------
   - Microfono (ES7210) sempre attivo: livello in dB ogni ~32 ms, media al minuto
-  - Scansione reti Wi-Fi una volta al minuto (solo conteggio, nessuna connessione)
+  - Scansione reti Wi-Fi ogni 10 minuti, all'inizio di ogni riga del file del giorno
+    (solo conteggio, nessuna connessione)
+  - Risparmio: GPS LC76G tenuto in reset, canali 3-4 dell'ES7210 spenti (i microfoni sono 2)
   - Batteria letta dall'AXP2101 ogni minuto + stima dell'autonomia
   - Tre anelli da 120 spicchi (1 spicchio = 1 minuto, ultime 2 ore a "radar"):
       esterno = decibel, medio = reti Wi-Fi, interno = batteria
@@ -75,6 +77,9 @@
 #define BOOT_LONG_MS     2000    // BOOT tenuto = modalita' rete
 
 #define ES7210_ADDR      0x40
+#define TCA9554_ADDR     0x20               // IO expander: P7 = reset del GPS LC76G (versione -G)
+#define TCA_GPS_RST      7
+#define WIFI_SCAN_MIN    10                 // una scansione Wi-Fi ogni 10 minuti
 #define BTN_BOOT         0
 
 // ---------------- Hardware ----------------
@@ -111,6 +116,7 @@ bool touchOk = false;
 uint32_t lastTouchPoll = 0;
 int lastWifiCount = -1;
 bool wifiScanning = false;
+bool scanPending = false;        // scansione dovuta ma rimandata (radio occupata)
 bool netThisMinute = false;      // la radio e' servita alla modalita' rete: niente conteggio reti
 uint32_t lastMinute = 0;
 uint32_t lastDraw = 0;
@@ -158,6 +164,38 @@ static bool es7210Init() {
   ok &= esWrite(0x00, 0x71);              // avvio
   ok &= esWrite(0x00, 0x41);
   return ok;
+}
+
+// I microfoni veri sono 2 (MIC1/MIC2): i canali 3-4 si spengono. Valori del driver es7210
+// di Espressif: 0x08 = acceso, 0xFF = spento (0x49/0x4A canali, 0x4C bias/ADC/PGA di 3-4).
+static bool es7210Mic34(bool on) {
+  bool ok = esWrite(0x49, on ? 0x08 : 0xFF);
+  ok &= esWrite(0x4A, on ? 0x08 : 0xFF);
+  ok &= esWrite(0x4C, on ? 0x0F : 0xFF);
+  return ok;
+}
+
+// GPS LC76G (versione -G, non usato): tenuto in reset dal TCA9554 P7, come in AmuletOS
+// (board_gps_enable(false)): uscita bassa. Il guadagno e' da misurare.
+static bool gpsHoldReset() {
+  uint8_t out = 0xFF, cfg = 0xFF;
+  Wire.beginTransmission(TCA9554_ADDR);
+  Wire.write(0x01);
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(TCA9554_ADDR, 2) != 2) return false;
+  out = Wire.read();
+  Wire.read();                              // 0x02: polarita'
+  Wire.beginTransmission(TCA9554_ADDR);
+  Wire.write(0x03);
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(TCA9554_ADDR, 1) != 1) return false;
+  cfg = Wire.read();
+  Wire.beginTransmission(TCA9554_ADDR);
+  Wire.write(0x01);
+  Wire.write(out & ~(1 << TCA_GPS_RST));    // prima il livello basso...
+  if (Wire.endTransmission() != 0) return false;
+  Wire.beginTransmission(TCA9554_ADDR);
+  Wire.write(0x03);
+  Wire.write(cfg & ~(1 << TCA_GPS_RST));    // ...poi il pin come uscita
+  return Wire.endTransmission() == 0;
 }
 
 // Task audio sul core 0: legge di continuo, nessun campione perso
@@ -677,6 +715,7 @@ void setup() {
     pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
   }
   bootStep("batteria AXP2101", pmuOk);
+  bootStep("GPS in reset", gpsHoldReset());
   pinMode(BTN_BOOT, INPUT_PULLUP);
   // ora: l'RTC tiene l'UTC anche a scheda spenta (scritto dall'NTP in modalita' rete)
   RtcStatus rs = pmuOk ? rtcToSystem() : RTC_NO_CHIP;
@@ -696,6 +735,18 @@ void setup() {
   if (i2sOk) { delay(20); es7210Ok = es7210Init(); }
   bootStep("microfoni ES7210", i2sOk && es7210Ok);
   if (i2sOk) xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 5, nullptr, 0);
+  // canali 3-4 spenti; se il livello crolla (i microfoni veri erano li') si riaccendono
+  if (i2sOk && es7210Ok) {
+    delay(800);
+    float before = dbLive;
+    es7210Mic34(false);
+    delay(800);
+    float after = dbLive;
+    bool ok = after > before - 20.0f;
+    if (!ok) es7210Mic34(true);
+    Serial.printf("[audio] canali 3-4 spenti: %.1f -> %.1f dB\n", before, after);
+    bootStep(ok ? "ES7210: 2 canali" : "ES7210: 4 canali", ok);
+  }
 
   // 4. microSD (1 bit)
   SD_MMC.setPins(SDMMC_CLK, SDMMC_CMD, SDMMC_DATA);
@@ -855,7 +906,15 @@ void loop() {
     lastMinute = minute;
     ringsDirty = true;
     netThisMinute = netActive() || netSyncBusy();
-    if (!wifiScanning && !netActive() && !netSyncBusy()) { WiFi.scanNetworks(true); wifiScanning = true; }
+    // scansione all'inizio di ogni blocco di 10 minuti (ora vera, se c'e'); se la radio e'
+    // occupata si rimanda al minuto dopo
+    uint32_t scanKey = clockValid() ? (uint32_t)(time(nullptr) / 60) : minute;
+    if (scanKey % WIFI_SCAN_MIN == 0) scanPending = true;
+    if (scanPending && !wifiScanning && !netActive() && !netSyncBusy()) {
+      WiFi.scanNetworks(true);
+      wifiScanning = true;
+      scanPending = false;
+    }
 
     // batteria quasi scarica: spegnimento in qualunque stato (due letture di fila, senza USB)
     static int lowCount = 0;
