@@ -1,5 +1,6 @@
-build/
+*.merged.bin
 ScatolaNera/build_info.h
+__pycache__/
+build/
 site/
 ws/
-*.merged.bin
