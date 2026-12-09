@@ -44,8 +44,10 @@ jobs:
           for u in https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com; do
             curl -sS -o /dev/null --cacert tools/ca_roots.pem --capath /tmp/no-ca "$u" || { echo "::error::$u is not trusted by tools/ca_roots.pem: run tools/make_ca_roots.py"; exit 1; }
           done
-          pip install --quiet certifi
-          python3 tools/make_ca_roots.py "$(python3 -m certifi)"
+          # Mozilla list from the certifi wheel (the distro's certifi points to the system bundle)
+          pip download --quiet --no-deps certifi -d /tmp/certifi
+          (cd /tmp/certifi && unzip -oq certifi-*.whl)
+          python3 tools/make_ca_roots.py /tmp/certifi/certifi/cacert.pem
           git diff --exit-code -- ScatolaNera/ca_roots.h || echo "::warning::ca_roots.h differs from the current Mozilla roots"
           git checkout -- tools/ca_roots.pem ScatolaNera/ca_roots.h
 
