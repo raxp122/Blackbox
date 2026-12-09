@@ -2,6 +2,12 @@
 
 ## Next
 
+- Responsive screen: the rings were drawn with 360 `fillArc` calls, each scanning a whole quadrant
+  with floating point (seconds at 80 MHz, with buttons and touch stuck meanwhile). The ring
+  geometry is now computed once at boot (pixel -> ring/segment table in PSRAM) and a redraw only
+  writes ~60k pixels into the framebuffer.
+- CPU at 240 MHz while unlocked (as in network mode), 80 MHz in the clock and screen-off states.
+
 ## 0.6 — Power states, buttons and real time
 
 - Screen states: screen off (records only), clock (locked: time, date and battery at low

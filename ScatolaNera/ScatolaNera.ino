@@ -54,7 +54,7 @@
 
 // ---------------- Impostazioni ----------------
 #define CPU_MHZ          80      // 80 MHz basta e risparmia batteria
-#define CPU_MHZ_NET      240     // solo in modalita' rete (TLS e download)
+#define CPU_MHZ_NET      240     // da sbloccato e in modalita' rete (touch, TLS, download)
 #define BRIGHTNESS       160     // 0-255, sbloccato (l'orologio bloccato usa le impostazioni)
 #define LOW_BATT_PCT     10      // sotto: spegnimento automatico (senza USB)
 #define SAMPLE_RATE      16000
@@ -268,24 +268,79 @@ static uint16_t battColor(int pct, bool inCharge) {
   return RGB565(255, 107, 89);
 }
 
-static void drawRing(int rOut, int rIn, int kind, uint32_t curMinute) {
-  const uint16_t empty = RGB565(22, 22, 28);
-  for (int i = 0; i < SEGMENTS; i++) {
-    float a0 = i * 3.0f - 90 + 0.4f, a1 = (i + 1) * 3.0f - 90 - 0.4f;
-    uint16_t c = empty;
-    if (kind == 0 && ringDb[i] > -100) {
-      c = mix565(255, 181, 71, 0.12f + 0.88f * (ringDb[i] - DB_MIN) / (DB_MAX - DB_MIN));
-    } else if (kind == 1 && ringWifi[i] >= 0) {
-      c = mix565(157, 140, 255, 0.15f + 0.85f * ringWifi[i] / (float)WIFI_MAX);
-    } else if (kind == 2 && ringBatt[i] >= 0) {
-      c = battColor(ringBatt[i] & 0xFF, ringBatt[i] & RING_CHARGING);
-    }
-    gfx->fillArc(233, 233, rOut, rIn, a0, a1, c);
+// Colore di uno spicchio (kind 0 = dB, 1 = Wi-Fi, 2 = batteria)
+static uint16_t segColor(int kind, int i) {
+  if (kind == 0 && ringDb[i] > -100) return mix565(255, 181, 71, 0.12f + 0.88f * (ringDb[i] - DB_MIN) / (DB_MAX - DB_MIN));
+  if (kind == 1 && ringWifi[i] >= 0) return mix565(157, 140, 255, 0.15f + 0.85f * ringWifi[i] / (float)WIFI_MAX);
+  if (kind == 2 && ringBatt[i] >= 0) return battColor(ringBatt[i] & 0xFF, ringBatt[i] & RING_CHARGING);
+  return RGB565(22, 22, 28);
+}
+
+// Geometria degli anelli calcolata una volta sola all'avvio: per ogni pixel degli anelli si
+// ricorda a quale anello e a quale spicchio appartiene. Disegnare gli anelli diventa scrivere
+// ~60k pixel nel framebuffer (pochi ms) invece di 360 fillArc (secondi a 80 MHz, durante i
+// quali tasti e touch restavano fermi).
+//   kind 0-2 = anelli dB / Wi-Fi / batteria; kind 3-5 = indicatore del minuto attuale
+static const int16_t RING_R[6][2] = {{218, 202}, {194, 178}, {170, 160}, {224, 220}, {200, 196}, {176, 172}};
+struct RingPx { uint32_t off; uint8_t kind, seg; };
+static RingPx *ringPx = nullptr;
+static uint32_t ringPxN = 0;
+
+static int ringPixel(int x, int y, uint8_t *kind, uint8_t *seg) {
+  int dx = x - 233, dy = y - 233;
+  int d2 = dx * dx + dy * dy;
+  for (int k = 0; k < 6; k++) {
+    int ro = RING_R[k][0], ri = RING_R[k][1];
+    if (d2 > ro * ro || d2 < ri * ri) continue;
+    // angolo in gradi da ore 12, in senso orario (come i fillArc di prima: -90 = ore 12)
+    float a = atan2f((float)dy, (float)dx) * 57.29578f + 90.0f;
+    if (a < 0) a += 360.0f;
+    if (a >= 360.0f) a -= 360.0f;
+    int sg = (int)(a / 3.0f);
+    if (sg >= SEGMENTS) sg = SEGMENTS - 1;
+    float pos = a - sg * 3.0f;
+    if (k < 3 && (pos < 0.4f || pos > 2.6f)) return 0;   // spazio tra gli spicchi
+    *kind = k;
+    *seg = sg;
+    return 1;
   }
-  // indicatore del minuto attuale
+  return 0;
+}
+
+static void buildRingLut() {
+  uint8_t k, sg;
+  uint32_t n = 0;
+  for (int y = 0; y < LCD_HEIGHT; y++)
+    for (int x = 0; x < LCD_WIDTH; x++) n += ringPixel(x, y, &k, &sg);
+  ringPx = (RingPx *)ps_malloc(n * sizeof(RingPx));
+  if (!ringPx) return;
+  for (int y = 0; y < LCD_HEIGHT; y++)
+    for (int x = 0; x < LCD_WIDTH; x++)
+      if (ringPixel(x, y, &k, &sg)) ringPx[ringPxN++] = {(uint32_t)(y * LCD_WIDTH + x), k, sg};
+  Serial.printf("[anelli] %lu pixel precalcolati\n", (unsigned long)ringPxN);
+}
+
+static void drawRingsAll(uint32_t curMinute) {
   int cur = curMinute % SEGMENTS;
-  float a = cur * 3.0f - 90;
-  gfx->fillArc(233, 233, rOut + 6, rOut + 2, a, a + 3.0f, RGB565(255, 255, 255));
+  if (ringPx && useCanvas) {
+    static uint16_t col[3][SEGMENTS];
+    for (int k = 0; k < 3; k++)
+      for (int i = 0; i < SEGMENTS; i++) col[k][i] = segColor(k, i);
+    uint16_t *fb = canvas->getFramebuffer();
+    const uint16_t white = RGB565(255, 255, 255);
+    for (uint32_t i = 0; i < ringPxN; i++) {
+      const RingPx &p = ringPx[i];
+      if (p.kind < 3) fb[p.off] = col[p.kind][p.seg];
+      else if (p.seg == cur) fb[p.off] = white;
+    }
+    return;
+  }
+  // senza PSRAM: il vecchio disegno con fillArc (lento)
+  for (int k = 0; k < 3; k++) {
+    for (int i = 0; i < SEGMENTS; i++)
+      gfx->fillArc(233, 233, RING_R[k][0], RING_R[k][1], i * 3.0f - 90 + 0.4f, (i + 1) * 3.0f - 90 - 0.4f, segColor(k, i));
+    gfx->fillArc(233, 233, RING_R[k + 3][0], RING_R[k + 3][1], cur * 3.0f - 90, cur * 3.0f - 87, RGB565(255, 255, 255));
+  }
 }
 
 static bool ringsDirty = true;     // gli anelli si ridisegnano solo quando cambia il minuto
@@ -295,9 +350,7 @@ static void drawRings() {
   uint32_t minute = millis() / 60000;
   if (ringsDirty || !useCanvas) {
     gfx->fillScreen(RGB565_BLACK);
-    drawRing(218, 202, 0, minute);   // decibel
-    drawRing(194, 178, 1, minute);   // Wi-Fi
-    drawRing(170, 160, 2, minute);   // batteria
+    drawRingsAll(minute);            // dB, Wi-Fi, batteria + indicatore del minuto
     ringsDirty = false;
   } else {
     gfx->fillCircle(233, 233, 154, RGB565_BLACK);   // ripulisce solo il centro
@@ -414,6 +467,8 @@ static void setState(UiState st) {
   ringsDirty = true;
   uiDirty = true;
   lastInput = millis();
+  // CPU veloce solo mentre si usa (sbloccato o modalita' rete): risposta pronta al touch
+  setCpuFrequencyMhz(st == ST_UNLOCKED || netActive() ? CPU_MHZ_NET : CPU_MHZ);
   if (st == ST_SCREEN_OFF) {
     panel->setBrightness(0);
     panel->displayOff();
@@ -458,8 +513,8 @@ static void enterNet() {
 
 // dopo l'uscita (Esci, PWR, o 10 minuti senza tocchi): si torna ai dettagli, sbloccato
 static void afterNet() {
-  setCpuFrequencyMhz(CPU_MHZ);
   if (uiState != ST_SCREEN_OFF) setState(ST_UNLOCKED);
+  else setCpuFrequencyMhz(CPU_MHZ);
 }
 
 static void leaveNet() {
@@ -595,8 +650,9 @@ void setup() {
   // arrivati qui il firmware funziona: un aggiornamento OTA diventa definitivo
   markFirmwareValid();
 
-  // CPU abbassata solo a fine avvio
-  setCpuFrequencyMhz(CPU_MHZ);
+  // geometria degli anelli (a 240 MHz, prima di abbassare la CPU)
+  if (useCanvas) buildRingLut();
+
   readBattery();
   delay(1200);
   setState(ST_CLOCK);                // si parte dall'orologio bloccato
